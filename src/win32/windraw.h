@@ -88,6 +88,7 @@ public:
 	bool CanCrtFilter() { return drawtype == D3D11; }
 
 	int CaptureScreen(uint8* dest);
+	bool GetScreenBGR(uint8* dest);	// 640x400 の絵を B, G, R で (フィルター無し、パレットどおり。API。M88gn)
 
 private:
 	enum DisplayType { None, GDI, DDWin, DDFull, D2D, D3D11 };

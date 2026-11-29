@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <string>
 #include "floppy.h"
 #include "file.h"
 #include "fdu.h"
@@ -61,6 +62,7 @@ public:
 	bool IsReadOnly() { return readonly; }
 	uint IsOpen() { return ref > 0; }
 	bool AddDisk(const char* title, uint type);
+	bool ReadAll(std::string* out);		// ファイル全体を読む (開いているハンドルから。API。M88gn)
 
 private:
 	struct DiskInfo
@@ -101,6 +103,7 @@ public:
 
 	bool Mount(uint drive, const char* diskname, bool readonly, int index, bool create);
 	bool Unmount(uint drive);
+	bool ReadImageFile(uint drive, std::string* out);	// 入っているイメージのファイル全体 (API。M88gn)
 	const char* GetImageTitle(uint dr, uint index);
 	uint GetNumDisks(uint dr);
 	int GetCurrentDisk(uint dr); 

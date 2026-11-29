@@ -33,6 +33,13 @@ WinKeyIF::WinKeyIF()
 	memset(keystate, 0, 512);
 	for (int i=0; i<16; i++)
 		softkey[i] = 0;
+	memset(apihold, 0, sizeof(apihold));
+	memset(apitap, 0, sizeof(apitap));
+	for (int i=0; i<16; i++)
+		apikey[i] = 0;
+	apitapstarted = false;
+	apiremain = 0;
+	apilead = 0;
 	active = false;
 	burst = false;
 	memset(heldframes, 0, sizeof(heldframes));
@@ -277,7 +284,10 @@ void IOCALL WinKeyIF::VSync(uint,uint d)
 		}
 	}
 	if (d)
+	{
 		UpdateBurstCut();
+		ApiStep();
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -368,10 +378,10 @@ uint IOCALL WinKeyIF::In(uint port)
 				LOG3("In(13)   = %.2x %.2x %.2x\n", r, keystate[0xf4], keystate[0x1f4]);
 			}
 		}
-		return uint8((r & ~softkey[port]) | burstcut[port]);
+		return uint8(((r & ~softkey[port]) | burstcut[port]) & ~apikey[port]);	// API のキーは Burst の扱いを受けない
 	}
 	else
-		return uint8(~softkey[port] | burstcut[port]);		// M88 が非アクティブでも、ソフトウェアキーボードのキーは届ける
+		return uint8((~softkey[port] | burstcut[port]) & ~apikey[port]);		// M88 が非アクティブでも、ソフトウェアキーボードのキーは届ける
 }
 
 // ---------------------------------------------------------------------------
@@ -400,11 +410,97 @@ void WinKeyIF::SetSoftKeys(const uint8* keys)
 		softkey[i] = keys[i];
 }
 
+// ---------------------------------------------------------------------------
+//	API (M88gn): キーの注入
+//	down・up はすぐ (次の VSync で) 効く。tap は frames の VSync の間押して離し、続けて同じキーを押しても
+//	別の押し方に見えるよう、離した後に 1 フレーム空ける。down・up の後の tap は 6 フレーム待ってから押す。エミュレーションが止まっている間は進まない
+//
+// N88-BASIC は SHIFT を変えてから 1～3 フレームの間に押し始めたキーを読まなかった (同じフレームか 4 フレーム以上なら読む)。
+// 同じフレームで押すと読めないゲームもあるので、余裕を見て 6 フレーム待つ
+static const int apileadframes = 6;
+
+void WinKeyIF::ApiQueue(const std::vector<ApiKeyEvent>& ev)
+{
+	CriticalSection::Lock lock(apics);
+	for (size_t i = 0; i < ev.size(); i++)
+		apiqueue.push_back(ev[i]);
+}
+
+void WinKeyIF::ApiClear()
+{
+	CriticalSection::Lock lock(apics);
+	apiqueue.clear();
+	memset(apihold, 0, sizeof(apihold));
+	memset(apitap, 0, sizeof(apitap));
+	for (int i = 0; i < 16; i++)
+		apikey[i] = 0;
+	apitapstarted = false;
+	apilead = 0;
+}
+
+bool WinKeyIF::ApiBusy()
+{
+	CriticalSection::Lock lock(apics);
+	return !apiqueue.empty();
+}
+
+void WinKeyIF::ApiStep()
+{
+	CriticalSection::Lock lock(apics);
+	while (!apiqueue.empty())
+	{
+		ApiKeyEvent& e = apiqueue.front();
+		if (e.type == ApiKeyEvent::down || e.type == ApiKeyEvent::up)
+		{
+			for (int i = 0; i < 16; i++)
+				apihold[i] = e.type == ApiKeyEvent::down ? uint8(apihold[i] | e.bits[i]) : uint8(apihold[i] & ~e.bits[i]);
+			apiqueue.erase(apiqueue.begin());
+			apilead = apileadframes;
+			continue;
+		}
+		if (e.type == ApiKeyEvent::tap)
+		{
+			if (!apitapstarted)
+			{
+				// SHIFT などを押した (離した) 直後は、少し待ってから押し始める (M88gn)。同じフレームで押すと、
+				// キーの行を読む途中で VSync をまたぐゲームでは、SHIFT の無い字に読まれることがある
+				if (apilead > 0)
+				{
+					apilead--;
+					break;
+				}
+				for (int i = 0; i < 16; i++)
+					apitap[i] |= e.bits[i];
+				apitapstarted = true;
+				apiremain = Max(1, e.frames);
+				break;
+			}
+			if (--apiremain > 0)
+				break;
+			for (int i = 0; i < 16; i++)
+				apitap[i] &= ~e.bits[i];
+			apitapstarted = false;
+			e.type = ApiKeyEvent::wait;		// 離した後に 1 フレーム空ける
+			e.frames = 1;
+			break;
+		}
+		// wait
+		if (e.frames > 0)
+		{
+			e.frames--;
+			break;
+		}
+		apiqueue.erase(apiqueue.begin());
+	}
+	for (int i = 0; i < 16; i++)
+		apikey[i] = uint8(apihold[i] | apitap[i]);
+}
+
 void WinKeyIF::GetMatrix(uint8* keys)
 {
 	for (uint i=0; i<16; i++)
 	{
-		uint m = softkey[i];
+		uint m = softkey[i] | apikey[i];
 		if (active)
 			m |= ~ReadPort(i) & 0xff;
 		keys[i] = uint8(m);

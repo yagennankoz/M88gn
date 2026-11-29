@@ -12,6 +12,7 @@
 #include "wincore.h"
 #include "codemon.h"
 #include "memmon.h"
+#include "labeledit.h"
 
 using namespace PC8801;
 
@@ -277,6 +278,7 @@ BOOL Z80RegMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 		SetDlgItemText(hdlg, IDC_REG_EDITBOX, buf);
 		SetFocus(GetDlgItem(hdlg, IDC_REG_EDITBOX));
 		SendDlgItemMessage(hdlg, IDC_REG_EDITBOX, EM_SETSEL, 0, -1);
+		AddAddrTip(hdlg, IDC_REG_EDITBOX);		// 16 進か <ラベル> の説明 (M88gn)
 		return 0;
 
 	case WM_COMMAND:
@@ -286,7 +288,23 @@ BOOL Z80RegMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 			{
 				char* dum;
 			case IDOK:
-				GetDlgItemText(hdlg, IDC_REG_EDITBOX, buf, 5);
+				{
+					// 16 進か <ラベル> (M88gn。PC・SP・HL などに番地を入れるとき)
+					char lb[48];
+					GetDlgItemText(hdlg, IDC_REG_EDITBOX, lb, sizeof(lb));
+					uint la;
+					if (lb[0] == '<')
+					{
+						if (!ParseAddrInput(lb, &la))
+						{
+							MessageBox(hdlg, "ラベルが見つかりません。", "Set Register", MB_OK | MB_ICONWARNING);
+							return TRUE;
+						}
+						wsprintf(buf, "%x", la & 0xffff);
+					}
+					else
+						lstrcpyn(buf, lb, 5);
+				}
 				if (isxdigit((uint8) buf[0]))
 				{
 					uint value = strtoul(buf, &dum, 16);

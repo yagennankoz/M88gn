@@ -12,6 +12,7 @@
 #include "soundbuf.h"
 #include "schedule.h"
 #include "critsect.h"
+#include "tapeimage.h"
 #include <string>
 #include <vector>
 
@@ -64,7 +65,10 @@ public:
 	bool IsMotor() { return motor; }
 	bool IsRecording() { return recording; }
 	int GetSpeed() { return speed; }
-	int GetVolume() { return volpercent; }		// 音量 (0～100%)
+	int GetVolume() { return volpercent; }
+	// レベルメーター (M88gn): テープの信号の大きさ (音量によらない)。10000 = 1200Hz の信号、2400Hz は少し小さい。
+	// 音の合成のたびに、上がるときは速く・下がるときはゆっくり追いかける
+	int GetMeterLevel() { return meterlevel; }		// 音量 (0～100%)
 	bool IsWave() { return wave; }		// PicoCmt の .RAW (波形) を開いている
 
 	bool Motor(bool on);
@@ -99,6 +103,31 @@ public:
 	void AllowAppend() { appendok = true; }
 	bool IsRecord() { return recarm; }
 	bool IsWriteProtected() { return writeprotect; }
+
+	// テープの編集 (M88gn)。UI のスレッドから core.Lock() の中で呼ぶ。番号はテープの窓の一覧の行。
+	// 編集はメモリの上で行い (編集した中身をそのまま再生できる)、SaveTape で書く
+	enum EditOp { edit_delete = 0, edit_duplicate, edit_up, edit_down };
+	bool CanEdit() { return tags && !wave && !recording && !recarm && !motor; }
+	bool Edit(int op, int index);
+	TapeImage::NameKind GetEntryName(int index, char* name) { return image.GetName(index, name); }
+	bool RenameEntry(int index, const char* name);
+	bool InsertTape(int at, const char* file);		// file のテープ (.t88/.cmt) の全部を at 番目の前に
+	bool InsertEntry(int at, const TapeImage& src, int index);	// src の index 番目を at 番目の前に (ほかのテープからのコピー)
+	bool MoveEntry(int index, int slot);			// index 番目を slot (その行の前、Count なら最後) へ
+	void GetEntryData(int index, std::vector<uint8>& out) { image.GetData(index, out); }
+	bool AppendBytes(const std::vector<uint8>& b, uint16 type) { return InsertBytes(0x7fffffff, b, type); }	// テープの最後に足す
+	bool InsertBytes(int at, const std::vector<uint8>& b, uint16 type);	// バイトの並び (1 つのファイル) を at 番目の前に
+	int GetEntryInfo(int index, uint* start, int* baud) { return image.EntryInfo(index, start, baud); }
+	int GetEntryCount() { return image.Count(); }
+	static bool ReadAll(const char* file, std::vector<uint8>& b);
+	bool ExportEntry(int index, const char* file);	// index 番目だけを file に (拡張子で形式を決める)
+	bool SaveTape(const char* file);				// 0 なら開いているファイルに上書き。拡張子で形式を決める
+	bool UndoEdit();
+	bool CanUndo() { return !undo.empty() && CanEdit(); }
+	bool IsModified() { return tags && modified; }
+	bool CanSaveInPlace() { return tags && !wave && !filereadonly; }
+	bool IsCmt() const { return cmt; }
+	static int FormatOf(const char* file);			// 拡張子が .cmt なら TapeImage::cmt
 	const char* GetFileName() { return filename.c_str(); }
 
 	// UI への知らせ (エミュレーションのスレッドから呼ぶ)
@@ -236,6 +265,21 @@ private:
 	uint16 GapId() { return port30 & 4 ? T_SPACE : T_MARK; }
 	bool LoadTags(const char* file);
 	bool LoadCmt(const char* file);
+	bool LoadTagsMem(const std::vector<uint8>& b);
+	bool LoadCmtMem(const std::vector<uint8>& b);
+	void FreeTags();
+	bool ApplyImage();				// 編集した image を書き出して読み直す (元に戻すための前の中身を積む)
+	bool ReloadImage();				// imagebytes を読み直す
+
+	// テープの編集 (M88gn)
+	TapeImage image;				// 開いているテープの中身 (ファイル単位)
+	std::vector<uint8> imagebytes;	// image を書き出したもの (今読んでいるタグのもと)
+	std::vector<std::vector<uint8> > undo;	// 元に戻すための前の中身
+	size_t savedundo;				// 保存したときの undo の数 (これと違えば変更あり)
+	bool modified;
+	uint shownsec;					// ステータスバーに出したテープの位置 (秒)
+	bool backupdone;				// 開いているファイルの .bak を作った (開いてから最初の保存で作る)
+	bool filereadonly;				// 開いているファイルに書けない (読み取り専用で開いた・書き込みで開けない)
 	void ToEnd();
 	void Notify(int code) { if (notify) notify(notifyctx, code); }
 	void RecBegin();
@@ -294,6 +338,9 @@ private:
 	int sndidle;				// フレームが無いときの音 (0: 無音 1: 1200Hz 2: 2400Hz)
 	uint32 sndq[sndqsize];		// 再生待ちのバイト (bit0-7) と型 (bit8-16)
 	volatile int sndqr, sndqw;
+	uint sndrate;				// 合成のレート (Hz)
+	double meterlv;				// レベルメーターの値 (1.0 = 1200Hz の信号)
+	volatile int meterlevel;	// meterlv x 10000 (窓が読む)
 
 	// リレーの音 (カチッ)。PC-8001mkII の実機の録音 (tapeclick.h) を合成のレートに変換したもの。値は 1024 = clickamp
 	void MakeClick(uint rate);

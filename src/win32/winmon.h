@@ -19,6 +19,7 @@
 class WinMonitor : public DockClient
 {
 public:
+	static BYTE GetFontCharset() { return fontcharset; }	// モニターの字の文字セット (M88gn)
 	WinMonitor();
 	~WinMonitor();
 

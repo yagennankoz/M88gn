@@ -218,6 +218,7 @@ BOOL CALLBACK LabelDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 			// 番地と CPU: 足すときだけ入れられる。直すときは見せるだけ
 			wsprintf(buf, "%.4X", ctx->addr);
 			SetDlgItemText(hdlg, IDC_LABEL_ADDR, buf);
+			AddAddrTip(hdlg, IDC_LABEL_ADDR);		// 番地か <ラベル> の説明 (M88gn)
 			CheckDlgButton(hdlg, IDC_LABEL_SUBCPU, ctx->cpu ? BST_CHECKED : BST_UNCHECKED);
 			EnableWindow(GetDlgItem(hdlg, IDC_LABEL_ADDR), ctx->add);
 			EnableWindow(GetDlgItem(hdlg, IDC_LABEL_SUBCPU), ctx->add);
@@ -356,9 +357,20 @@ bool PC8801::ParseAddrInput(const char* text, uint* addr, int* cpu)
 		return false;
 	if (cpu)
 		*cpu = -1;
-	// ラベルの名前
-	if (labelcore && labelcore->GetDebugger()->FindLabelAddr(buf, addr, cpu))
-		return true;
+	// <名前> はラベル (M88gn)。<> が無ければ番地 (16 進) として読む (16 進に見える名前と取り違えないように)
+	if (buf[0] == '<')
+	{
+		if (n < 3 || buf[n - 1] != '>')
+			return false;
+		buf[n - 1] = 0;
+		char* name = buf + 1;
+		while (*name == ' ')
+			name++;
+		int m = lstrlen(name);
+		while (m > 0 && name[m - 1] == ' ')
+			name[--m] = 0;
+		return labelcore && labelcore->GetDebugger()->FindLabelAddr(name, addr, cpu);
+	}
 	// 16 進
 	char* p = buf;
 	if (*p == '$')
@@ -692,4 +704,47 @@ int PC8801::ImportLabels(HWND owner, Debugger* dbg, int* skipped)
 		MessageBox(owner, msg.c_str(), "Import Labels", MB_OK | MB_ICONWARNING);
 	}
 	return count;
+}
+
+// ---------------------------------------------------------------------------
+//	番地の入れ欄の説明のツールチップ (M88gn)。dlg の id の欄にマウスを載せると出る
+//
+void PC8801::AddAddrTip(HWND dlg, int id, bool label)
+{
+	HWND edit = GetDlgItem(dlg, id);
+	if (!edit)
+		return;
+	HWND tip = CreateWindowEx(WS_EX_TOPMOST, TOOLTIPS_CLASS, 0, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+							  CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, dlg, 0, 0, 0);
+	if (!tip)
+		return;
+	TOOLINFO ti;
+	memset(&ti, 0, sizeof(ti));
+	ti.cbSize = TTTOOLINFOA_V1_SIZE;
+	ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+	ti.hwnd = dlg;
+	ti.uId = (UINT_PTR) edit;
+	ti.lpszText = label
+		? (LPSTR) "Address: hex  (C000, C000H, $C000, 0xC000)\r\nLabel: <NAME>  (e.g. <START>)"
+		: (LPSTR) "Address: hex  (C000, C000H, $C000, 0xC000)";
+	SendMessage(tip, TTM_ADDTOOL, 0, (LPARAM) &ti);
+	SendMessage(tip, TTM_SETMAXTIPWIDTH, 0, 600);
+	SendMessage(tip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
+}
+
+// ---------------------------------------------------------------------------
+//	API (M88gn): 名前の確かめ。直さずに理由を返す
+//
+const char* PC8801::LabelNameError(Debugger* dbg, const char* name, int cpu, uint addr, int bank, int excpu, uint exaddr, int exbank)
+{
+	const char* why = CheckLabelName(name);
+	if (why)
+		return why;
+	int c, b;
+	uint a;
+	// 付け直すもの (同じ名前のものを移すとき) は重なりに数えない
+	(void) cpu, (void) addr, (void) bank;
+	if (FindLabelName(dbg, name, excpu, exaddr, exbank, &c, &a, &b))
+		return "同じ名前のラベルがあります";
+	return 0;
 }

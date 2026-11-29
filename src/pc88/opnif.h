@@ -53,6 +53,7 @@ public:
 	void IFCALL Mix(int32* buffer, int nsamples);
 	
 	void SetVolume(const Config* config);
+	void ClearADPCMRAM();			// “dŒ¹‚Ì“ü‚ê’¼‚µ (M88gn): ADPCM ‚Ì RAM ‚ð‹N“®Žž‚Ì’l (0) ‚É
 	void SetFMMixMode(bool);
 	
 	uint IFCALL GetStatusSize();

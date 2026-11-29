@@ -148,7 +148,7 @@ bool VideoRecorder::Open(int w, int h)
 	{
 		CloseWriter();
 		state = idle;
-		statusdisplay.Show(100, 5000, "˜^‰æ‚ğn‚ß‚ç‚ê‚Ü‚¹‚ñ: %s", error[0] ? error : "Œ`®‚Ìİ’è‚É¸”s");
+		statusdisplay.Show(100, 5000, "Cannot start video recording: %s", error[0] ? error : "Œ`®‚Ìİ’è‚É¸”s");
 		return false;
 	}
 	abuf = new short[achunk * 2];
@@ -167,7 +167,7 @@ bool VideoRecorder::Open(int w, int h)
 	unsigned id;
 	thread = (HANDLE) _beginthreadex(0, 0, ThreadEntry, this, 0, &id);
 	state = recording;
-	statusdisplay.Show(101, 0, "˜^‰æ’† [00:00] %s", path);
+	statusdisplay.Show(101, 0, "Recording video [00:00] %s", path);
 	return true;
 }
 
@@ -332,7 +332,7 @@ void VideoRecorder::Stop()
 	if (latest)
 		Release(latest), latest = 0;
 	int sec = int(framesdone / fps);
-	statusdisplay.Show(101, 5000, "˜^‰æI—¹ [%.2d:%.2d] %s", sec / 60, sec % 60, path);
+	statusdisplay.Show(101, 5000, "Video saved [%.2d:%.2d] %s", sec / 60, sec % 60, path);
 }
 
 // ---------------------------------------------------------------------------
@@ -521,7 +521,7 @@ void VideoRecorder::ThreadMain()
 			if (sec != lastshownsec)
 			{
 				lastshownsec = sec;
-				statusdisplay.Show(101, 0, "˜^‰æ’† [%.2d:%.2d] %s", sec / 60, sec % 60, path);
+				statusdisplay.Show(101, 0, "Recording video [%.2d:%.2d] %s", sec / 60, sec % 60, path);
 			}
 		}
 		else

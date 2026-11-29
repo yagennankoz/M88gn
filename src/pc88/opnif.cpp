@@ -181,6 +181,19 @@ void OPNIF::SetVolume(const Config* config)
 // ---------------------------------------------------------------------------
 //	Reset
 //
+// ---------------------------------------------------------------------------
+//	“dŒ¹‚Ì“ü‚ê’¼‚µ (M88gn): ADPCM ‚Ì RAM ‚ð‹N“®Žž‚Ì’l (0) ‚É‚·‚é
+//
+void OPNIF::ClearADPCMRAM()
+{
+	uint8* buf = opn.GetADPCMBuffer();
+	if (buf)
+		memset(buf, 0, 0x40000);
+}
+
+// ---------------------------------------------------------------------------
+//	Reset
+//
 void IOCALL OPNIF::Reset(uint, uint)
 {
 	memset(regs, 0, sizeof(regs));

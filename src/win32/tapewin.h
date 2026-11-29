@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "tapeview.h"
+
 #include "types.h"
 #include "pc88/tapemgr.h"
 #include "dockclient.h"
@@ -48,6 +50,7 @@ private:
 	struct State
 	{
 		bool open, wave, motor, recording, recarm, writeprotect, cancue;
+		bool modified, canedit, canundo, saveinplace;	// テープの編集 (M88gn)
 		int speed;
 		int volume;
 		uint ms, length;
@@ -70,9 +73,24 @@ private:
 	int HitRow(int x, int y);
 	void Press(int i);
 	void CueRow(int row);
+	void ShowRowMenu(int row);		// 一覧の右クリック: テープの編集 (M88gn)
+	// 元のテープ (M88gn): 一覧の下に、ほかのテープを読むだけで開き、行を上の一覧へドラッグしてコピーする
+	void OpenSource();
+	void CloseSource();
+	void ShowSourceMenu(int row);
+	int HitSourceRow(int x, int y);
+	int DropSlot(int y);				// 上の一覧の、落とす所 (その行の前。-1 なら落とせない)
+	void EndDrag(bool drop, int x, int y);
+	void Changed();						// 編集した: 本体のメニューの名前を直し、描き直す
+	void ScrollSource(int p);
+	void ViewEntry(bool source, int row);	// 中身を見る窓 (M88gn)
+	TapeViewWindow viewer;
 	int CurrentRow();
 	void UpdateScroll();
 	void DrawCassette(HDC hdc, const RECT& r);
+	void PaintMeter(HDC hdc);		// レベルメーター (M88gn)
+	void PaintDisplay(HDC hdc);		// デッキの表示窓 (状態・カウンター・メーター)
+	bool UpdateMeter();				// メーターの値を読む。描き直すなら true
 	void Animate();
 	void SetAnimate(bool on);
 	void Scroll(int pos);
@@ -90,9 +108,23 @@ private:
 	int dpi;
 
 	HFONT fnormal, fbig, fsmall;
+	HFONT fdisp, fdisps;			// 表示窓の字 (状態・目盛り)
 	RECT rcfile, rccas, rccounter, rcbar, rclist;
+	RECT rcdisp, rcstatus;			// 表示窓と、その中の状態の行
+	RECT rcmeter;					// レベルメーター (カウンターの下)
+	int meterseg, peakseg;			// 灯っている区切りの数・ピークの区切り (-1: 無し)
+	DWORD peaktick;					// ピークを付けた時刻 (1.5 秒残す)
 	RECT rcbtn[nitems];				// ボタンとプルダウン
 	RECT rcspeedlabel, rcvollabel;	// プルダウンの左の字 (Speed・Volume)
+	RECT rcsrchdr, rcsrcbtn, rcsrcclose, rcsrc;	// 元のテープの欄 (見出し・Browse・閉じる・一覧)
+	TapeImage srcimg;
+	std::string srcfile;
+	std::vector<std::pair<std::string, std::string> > srcrows;	// 見当と、速さ・バイト数
+	int srcscroll, srchover, hoversrcbtn;
+	// ドラッグ (0: なし 1: 上の一覧の行を並べ替え 2: 元のテープの行をコピー)
+	int dragkind, dragrow, dropslot;
+	bool dragging;
+	POINT dragstart;
 	int rowh;
 	int scroll;						// 一覧の最初に見えている行
 	int hoverbtn, pressbtn, hoverrow;

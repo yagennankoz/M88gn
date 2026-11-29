@@ -31,7 +31,8 @@ int FixLabelForSet(Debugger* dbg, int cpu, uint addr, int bank, char* name, int 
 void SetLabelCore(WinCore* core);
 // 番地の入力欄の読み方: ラベルの名前か、16 進 (1234・1234H・$1234・0x1234)。読めれば true。
 // ラベルの名前と同じなら先にラベル (16 進に見える名前のため)。cpu にラベルの CPU (16 進なら -1)
-bool ParseAddrInput(const char* text, uint* addr, int* cpu = 0);
+bool ParseAddrInput(const char* text, uint* addr, int* cpu = 0);	// 16 進の番地か <ラベル>
+void AddAddrTip(HWND dlg, int id, bool label = true);			// 番地の入れ欄の説明のツールチップ
 // その番地の今のラベル (CPU がその番地で今見ているバンクのもの、無ければ Any)。無ければ 0
 const char* LabelNow(int cpu, uint addr);
 // 表示用: ラベルがあれば「名前(1234)」、無ければ「1234」。h なら番地の後に H
@@ -39,6 +40,8 @@ void AddrLabelText(char* out, int cpu, uint addr, bool h = false);
 
 // バンクの名前 (Any は "Any")。書き出し・一覧で使う
 const char* LabelBankName(int bank);
+// API (M88gn): 名前が使えなければ理由 (無ければ 0)。excpu・exaddr・exbank のラベル (付け直すもの) は重なりから除く (excpu < 0 なら除かない)
+const char* LabelNameError(Debugger* dbg, const char* name, int cpu, uint addr, int bank, int excpu, uint exaddr, int exbank);
 
 // ラベルをテキストファイルに書き出す・読み込む (Debug メニューから)。数を返す (やめた・失敗は -1)
 int ExportLabels(HWND owner, Debugger* dbg);

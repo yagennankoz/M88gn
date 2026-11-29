@@ -43,6 +43,9 @@ private:
 	// index < 0 なら追加ダイアログ、それ以外は index 番目の編集ダイアログ
 	void ShowEditDialog(int index);
 
+	void FillBankCombo(HWND hdlg);	// バンクのコンボ (M88gn)
+	bool editusebank;
+	uint8 editbank;
 	BOOL EDlgProc(HWND, UINT, WPARAM, LPARAM);
 	static BOOL CALLBACK EDlgProcGate(HWND, UINT, WPARAM, LPARAM);
 

@@ -50,6 +50,8 @@ PC88::PC88()
 	clock = 100;
 	DIAGINIT(&cpu1);
 	dexc = 0;
+	framecount = cyclecount = framestop = 0;
+	cyclelast = 0;
 }
 
 PC88::~PC88()
@@ -201,6 +203,19 @@ int PC88::GetTicks()
 //
 void PC88::VSync()
 {
+	// API (M88gn): フレームとクロックを数え、指定のフレームになったら止める
+	framecount++;
+	uint now = cpu1.GetCount();
+	int d = int(now - cyclelast);
+	if (d > 0)
+		cyclecount += d;		// 負なら CPU の数が戻った (スナップショットなど)。数えない
+	cyclelast = now;
+	if (framestop && framecount >= framestop)
+	{
+		framestop = 0;
+		debugger.RequestBreak(PC8801::Debugger::brk_frame, PC8801::Debugger::cpu_main, cpu1.GetPC());
+	}
+
 	statusdisplay.UpdateDisplay();
 	if (cfgflags & Config::watchregister)
 		statusdisplay.Show(10, 0, "%.4X(%.2X)/%.4X", cpu1.GetPC(), cpu1.GetReg().ireg, cpu2.GetPC());
@@ -235,7 +250,7 @@ void PC88::UpdateScreen(bool refresh)
 				LOG2("(%d -> %d)\n", region.top, region.bottom);
 				
 				bool palchanged = scrn->UpdatePalette(draw);
-				draw->SetLines(scrn->Is400Line() ? 400 : 200);
+				draw->SetLines(scrn->ScanLines());
 				draw->Unlock();
 				updated = palchanged || region.Valid();
 			}
@@ -262,6 +277,17 @@ void PC88::UpdateScreen(bool refresh)
 // ---------------------------------------------------------------------------
 //	リセット
 //
+void PC88::PowerOnMemory()
+{
+	// 電源の入れ直し (M88gn): メインとサブシステムのメモリ、ADPCM の RAM を起動時の値にする
+	mem1->PowerOn();
+	subsys->PowerOn();
+	if (opn1)
+		opn1->ClearADPCMRAM();
+	if (opn2)
+		opn2->ClearADPCMRAM();
+}
+
 void PC88::Reset()
 {
 	bool cd = false;
@@ -309,6 +335,11 @@ void PC88::Reset()
 	bus1.Out(0xe6, 0);
 	bus1.Out(0xf1, 1);
 	bus2.Out(pres2, 0);
+
+	// API (M88gn): フレームとクロックはリセットから数える (CPU のリセットの後で)
+	framecount = cyclecount = 0;
+	cyclelast = cpu1.GetCount();
+	framestop = 0;
 
 //	statusdisplay.Show(10, 1000, "CPUMode = %d", cpumode);
 }

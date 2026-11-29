@@ -1,0 +1,1649 @@
+openapi: 3.0.3
+info:
+  title: M88gn API
+  version: "1.0"
+  description: |
+    M88gn（PC-8801エミュレーター）を外のプログラムから動かし、画面やメモリを読むためのHTTPのAPI。
+    実装済みの段階1〜3の分を載せる（テープの編集は外部から行う必然性が無いので作らない）。
+
+    - 待ち受けは`127.0.0.1`だけ。M88gnのTools→API server...でオンにする（既定はオフ、ポートは既定18801）。
+    - 待ち受けの状態（URL・受けた要求の数・最後の要求）は、Tools→API server...の窓と、ステータスの窓（Debug→Show Status）のAPIの行で見られる。
+    - すべてのパスは`/v1`の下。
+    - 数はJSONの数で返す。要求では、アドレスなどの数を`"0xC000"`の形の文字列でも受け付ける。クエリの数は10進か`0x`の16進。
+    - 誤りは`{"error":{"code":"...","message":"..."}}`。`code`で判断し、`message`は人向けの説明。
+    - 要求の処理はM88gnのUIのスレッドで行う。エミュレーションが動いている間に読んだ値は、その時点の直近の状態。
+    - 止まっている間の要求も、その場で処理する。
+    - このファイルは、動いているM88gnから`GET /v1/openapi.yaml`でも取り出せる（`servers`のポートはそのときの設定）。
+    - 使う流れと例は、M88gnのREADMEの「API」の節。
+servers:
+  - url: http://127.0.0.1:18801/v1
+security:
+  - {}
+  - apiToken: []
+
+tags:
+  - name: system
+  - name: control
+  - name: input
+  - name: inspect
+  - name: media
+  - name: debug
+
+paths:
+  /openapi.yaml:
+    get:
+      tags: [system]
+      summary: このAPIの決まり（このファイル）
+      responses:
+        "200":
+          description: OpenAPIのYAML（`servers`のURLは今の待ち受けのポート）
+          content:
+            application/yaml:
+              schema: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+
+  /info:
+    get:
+      tags: [system]
+      summary: 版・機種のモード・使える機能
+      responses:
+        "200":
+          description: 情報
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Info" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /state:
+    get:
+      tags: [system]
+      summary: 今の状態
+      responses:
+        "200":
+          description: 状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/State" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /run:
+    post:
+      tags: [control]
+      summary: 動かす
+      description: |
+        `frames`が無ければ動かしてすぐ返す（動いていても誤りにしない）。
+        `frames`があれば、そのフレーム数だけ進めて止め（`reason: frame`）、止まった後の状態を返す。
+        止まっている間に送ったキー（/keys）は、このとき進む。
+        `frames`の途中でブレークポイントに当たったら、そこで止めて返す（`reason: breakpoint`）。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                frames:
+                  description: 進めるフレーム数（1〜3600）
+                  oneOf:
+                    - { type: integer, minimum: 1, maximum: 3600 }
+                    - { type: string, example: "0x3c" }
+      responses:
+        "200":
+          description: 適用後の状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/State" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /pause:
+    post:
+      tags: [control]
+      summary: 次のフレームの境目で止める
+      description: 止まっていれば何もしない（誤りにしない）。止めたときの`reason`は`manual`。
+      responses:
+        "200":
+          description: 止まった後の状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/State" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /reset:
+    post:
+      tags: [control]
+      summary: リセット
+      description: |
+        `hard`が無いか`false`ならふつうのリセット（メモリは残る。実機のリセットスイッチと同じ）。
+        `true`なら電源の入れ直し（メインRAM・GVRAM・高速テキストVRAM・拡張RAM・サブシステムのRAM・ADPCMのRAMを
+        起動したときの値にしてからリセット）。
+        止まっている間なら、リセットの後も止めたまま。/keysで押したままのキーは離す。`frame`と`cycles`は0に戻る。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hard: { type: boolean, default: false }
+      responses:
+        "200":
+          description: リセット後の状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/State" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /speed:
+    get:
+      tags: [control]
+      summary: 今の速さ
+      responses:
+        "200":
+          description: 速さ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Speed" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [control]
+      summary: 速さを変える
+      description: |
+        `mode`か`multiplier`のどちらかを渡す（両方あれば`multiplier`）。M88gnのメニューで変えたのと同じ扱いで、終わるとM88.iniに残る。
+        - `normal`：等速
+        - `fast`：Burst mode（エミュレーターの中の時間を速く進める。CPUの速さは正しいまま）
+        - `unlimited`：全力駆動（CPUをできるだけ速く動かす。中の時間の進み方は正しくない）
+        - `multiplier`：等速に対する倍率（0.1〜10）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [normal, fast, unlimited] }
+                multiplier: { type: number, minimum: 0.1, maximum: 10 }
+      responses:
+        "200":
+          description: 有効になった速さ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Speed" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /keys:
+    post:
+      tags: [input]
+      summary: キーを押す・離す
+      description: |
+        `events`を並べた順に、フレームごとに進める。
+        - `down`：押したままにする（`up`・`DELETE /keys`・リセットまで）
+        - `up`：離す
+        - `tap`：`frames`の間押して離し、続けて押しても別の押し方になるよう1フレーム空ける。
+          `down`・`up`の直後の`tap`は、6フレーム待ってから押し始める（SHIFTなどと同じフレームで押すと、
+          キーの読み方によってはSHIFTの無い字に読まれる。また、N88-BASICはSHIFTを変えてから1〜3フレームの間に
+          押し始めたキーを読まない）
+        キーは`key`（名前。/infoの`key_names`）か、`row`と`bit`（キーのマトリクスの座標）で指定する。
+        動いている間はtapを進め終わってから返す。止まっている間はすぐ返し、残りは動かしたときに進む。
+        途中に誤りがあれば、どのキーも押さない。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  items: { $ref: "#/components/schemas/KeyEvent" }
+            example:
+              events:
+                - { action: down, key: SHIFT }
+                - { action: tap, key: H }
+                - { action: up, key: SHIFT }
+                - { action: tap, key: RETURN, frames: 3 }
+      responses:
+        "200":
+          description: 適用後の押したままのキー
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Held" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [input]
+      summary: 押したままのキー
+      responses:
+        "200":
+          description: 押したままのキー
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Held" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [input]
+      summary: 全部離す（まだ進めていないものも捨てる）
+      responses:
+        "200":
+          description: 空の一覧
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Held" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /registers:
+    get:
+      tags: [inspect]
+      summary: レジスター
+      parameters:
+        - $ref: "#/components/parameters/Cpu"
+      responses:
+        "200":
+          description: レジスター
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Registers" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [debug]
+      summary: レジスターを書く（止まっている間だけ）
+      description: 書きたい欄だけを渡す（`halted`は書けない）。動いている間は409 `not_paused`。答えは書いた後のレジスター。
+      parameters:
+        - $ref: "#/components/parameters/Cpu"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Registers" }
+            example: { pc: 53248, bc: 4660 }
+      responses:
+        "200":
+          description: 書いた後のレジスター
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Registers" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /memory:
+    get:
+      tags: [inspect]
+      summary: メモリを読む
+      description: |
+        読んでもエミュレーションの状態は変わらない（`space=cpu`でALUのモードのGVRAMの窓を読んでも、ALUの比較データは変わらない）。
+        `addr`から`len`バイト。領域の終わりを越える分は切り詰める（誤りにしない）。
+
+        | space | 番地 |
+        | --- | --- |
+        | `cpu` | 0000〜FFFF。CPUから今見えているもの（`cpu=sub`ならサブCPUのROMとRAM） |
+        | `ram` | 0000〜FFFF。メインRAM |
+        | `n88rom`・`nrom`・`n80rom`・`n80srrom` | 0000〜7FFF |
+        | `n88e0`〜`n88e3`・`n80sr1` | 6000〜7FFF |
+        | `eram0`〜`eram3` | 0000〜7FFF。拡張RAM |
+        | `gvram0`〜`gvram2` | PC-8801のモードはC000〜FFFF。N80モードは8000〜BFFF（PC-8001mkIIは`gvram0`だけ、SRは3面） |
+        | `tvram` | F000〜FFFF。高速テキストVRAM |
+        | `textvram` | 0から。テキスト画面の行バッファ（DMAで読む所）の頭からの位置。1行は文字の後に属性の組（桁, 値） |
+        | `subram` | 4000〜7FFF。サブシステムのRAM |
+        | `subrom` | 0000〜1FFF。サブシステムのROM |
+      parameters:
+        - $ref: "#/components/parameters/Cpu"
+        - name: space
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [cpu, ram, n88rom, nrom, n88e0, n88e1, n88e2, n88e3, eram0, eram1, eram2, eram3, gvram0, gvram1, gvram2, tvram, textvram, n80rom, n80srrom, n80sr1, subram, subrom]
+        - name: addr
+          in: query
+          required: false
+          description: 先頭の番地（10進か`0x`の16進。省略は0）
+          schema: { type: string, example: "0xC000" }
+        - name: len
+          in: query
+          required: true
+          description: バイト数（1〜1048576。10進か`0x`の16進）
+          schema: { type: string, example: "256" }
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [bin, hex], default: bin }
+      responses:
+        "200":
+          description: |
+            `format=bin`ならバイトの並び（`Content-Length`が実際に返したバイト数）。`format=hex`ならJSON。
+          headers:
+            X-Cpu: { schema: { type: string, enum: [main, sub] }, description: "binのとき" }
+            X-Space: { schema: { type: string }, description: "binのとき" }
+            X-Addr: { schema: { type: integer }, description: "binのとき。先頭の番地（10進）" }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+            application/json:
+              schema: { $ref: "#/components/schemas/MemoryHex" }
+        default: { $ref: "#/components/responses/Error" }
+
+    put:
+      tags: [debug]
+      summary: メモリを書く（止まっている間だけ）
+      description: |
+        本文はバイトの並び（`application/octet-stream`）か、JSONの`{"hex":"..."}`。1〜65536バイト。
+        - 物理のspace（`ram`・`eram0`〜`3`・`gvram0`〜`2`・`tvram`）は、そのメモリに直に書く。
+        - `space=cpu`は、CPUがその番地に書くときに書かれるメモリに書く（ブレークポイントには掛からない）。
+          ALUのモードのGVRAMの窓は、書くとALUの演算になるので409 `alu_mode`（`gvramN`で書く）。
+        - `subram`はサブシステムのRAM（4000〜7FFF）。
+        - ROMと`textvram`は400 `read_only_space`。
+        - 動いている間は409 `not_paused`。
+      parameters:
+        - $ref: "#/components/parameters/Cpu"
+        - name: space
+          in: query
+          required: true
+          schema: { type: string }
+        - name: addr
+          in: query
+          required: true
+          schema: { type: string, example: "0xD000" }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+          application/json:
+            schema:
+              type: object
+              required: [hex]
+              properties:
+                hex: { type: string, example: "55aa" }
+      responses:
+        "200":
+          description: 書いた範囲
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cpu: { type: string }
+                  space: { type: string }
+                  addr: { type: integer }
+                  len: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+
+  /disasm:
+    get:
+      tags: [inspect]
+      summary: 逆アセンブル
+      description: 表記はM88gnのコードの窓と同じ。読み方は/memoryの`space=cpu`と同じ（状態を変えない）。
+      parameters:
+        - $ref: "#/components/parameters/Cpu"
+        - name: addr
+          in: query
+          required: false
+          description: 先頭の番地（省略は今のPC）
+          schema: { type: string, example: "0x0000" }
+        - name: count
+          in: query
+          required: false
+          description: 命令の数（1〜1024）
+          schema: { type: string, default: "16" }
+      responses:
+        "200":
+          description: 命令の並び
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Disasm" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /text:
+    get:
+      tags: [inspect]
+      summary: テキスト画面
+      description: |
+        属性の読み方はM88gnのVideoの窓のTextと同じ（各行の後ろの属性の組を、印の付いた桁に並び順に当て、行をまたいで引き継ぐ）。
+        40桁の表示なら、表示される偶数の桁だけを返す。
+        文字は、ASCII（5Cは円記号）と半角カナを文字にし、セミグラフィックと絵の字は`null`。
+      parameters:
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [full, plain], default: full }
+      responses:
+        "200":
+          description: テキスト画面
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/TextFull"
+                  - $ref: "#/components/schemas/TextPlain"
+        default: { $ref: "#/components/responses/Error" }
+
+  /screenshot:
+    get:
+      tags: [inspect]
+      summary: 画面のPNG
+      description: |
+        表示のフィルター（CRT風のフィルター・表示の型）は掛けず、パレットどおりの色。いつも640x400。
+        200ラインの画面は、M88gnの「偶数ライン」の設定どおり（描かない設定なら1行置きに黒）。
+        `lines=native`なら、200ラインの画面を偶数の行だけの640x200に詰める（400ラインの画面はそのまま）。
+      parameters:
+        - name: lines
+          in: query
+          required: false
+          schema: { type: string, enum: [native] }
+      responses:
+        "200":
+          description: PNG
+          headers:
+            X-Width: { schema: { type: integer, enum: [640] } }
+            X-Height: { schema: { type: integer, enum: [400, 200] } }
+            X-Lines: { schema: { type: integer, enum: [200, 400] }, description: "画面のモード" }
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
+
+  /breakpoints:
+    get:
+      tags: [debug]
+      summary: ブレークポイントの一覧
+      responses:
+        "200":
+          description: 一覧
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  breakpoints:
+                    type: array
+                    items: { $ref: "#/components/schemas/Breakpoint" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [debug]
+      summary: ブレークポイントを足す
+      description: |
+        M88gnのブレークポイントは1つの一覧で、実行・読み・書き（メモリ）、I/Oポート（IN・OUT）、パターン（文字列・バイト列が
+        書き込みで揃ったら止まる）を扱う（メモリの読み書きのブレークも、ここで足す。`/watchpoints`は無い）。種類は次の3つのどれか：
+        - メモリ：`address`・`length`（既定1）と、`exec`・`read`・`write`のうち1つ以上。
+          `space`が`cpu`（既定）なら、CPUがその番地を実行・読み書きすれば、どのバンクでも止まる。
+          バンクの名前（/infoの`breakpoint_spaces`）を指定すると、そのバンクを実行・読み書きしたときだけ止まる
+          （ALUを通した読み書きは、どの`gvramN`を指定していても止まる）。サブCPUは`cpu`だけ。
+        - I/O：`io: true`、`port`（0〜255）・`length`と、`read`（IN）・`write`（OUT）のうち1つ以上。
+        - パターン：`pattern`（`bytes`（16進）か`text`、`text`なら`nocase`）と、探す範囲`address`・`length`。
+          `space`は見るメモリ（`ram`（既定）・`eram0`〜`3`・`gvram0`〜`2`・`tvram`）。
+        条件式`condition`はM88gnの書き方（レジスター・フラグ・`[式]`のメモリ・`DATA`・ラベルなど）。
+        `hit_count`回目から止める（0・1は毎回）。M88gnの窓で同じ範囲のものを足すと1つにまとめるが、APIで足したものはまとめない。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BreakpointNew" }
+            examples:
+              exec: { value: { address: "0xD00C", exec: true } }
+              write_gvram1: { value: { address: "0xC000", length: 16000, write: true, space: gvram1 } }
+              io: { value: { io: true, port: "0x40", read: true } }
+              pattern: { value: { address: "0xC000", length: 4096, pattern: { text: "GAME OVER" }, space: ram } }
+              condition: { value: { address: "0x0038", exec: true, condition: "A==3 && [0E6C0H]!=0", hit_count: 10 } }
+      responses:
+        "201":
+          description: 足したブレークポイント
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Breakpoint" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /breakpoints/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: 不透明なID（例`b12`）。消したIDは使い回さない。ディスク・テープの入れ替えで一覧が入れ替わると、新しいIDになる（イベント`breakpoints_replaced`）
+        schema: { type: string }
+    get:
+      tags: [debug]
+      summary: ブレークポイント
+      responses:
+        "200":
+          description: ブレークポイント
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Breakpoint" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [debug]
+      summary: 有効・無効、条件、回数、コメントを変える
+      description: 変えられるのは`enabled`・`condition`・`hit_count`・`comment`だけ。変えると`hits`は0に戻る。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                condition: { type: string }
+                hit_count: { type: integer, minimum: 0 }
+                comment: { type: string }
+      responses:
+        "200":
+          description: 変えた後
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Breakpoint" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [debug]
+      summary: 消す
+      responses:
+        "204":
+          description: 消した
+        default: { $ref: "#/components/responses/Error" }
+
+  /step:
+    post:
+      tags: [debug]
+      summary: 命令を1つずつ進める（Step In）
+      description: |
+        止まっている間だけ（動いていれば409 `not_paused`）。`count`回くり返し、終わったら止まった状態を返す
+        （途中でブレークポイントに当たったら、そこで止める）。`skip_interrupts`を渡すと、このステップの間だけ
+        M88gnの「Skip Interrupts while Stepping」をその値にする。
+        サブCPUが動いていない（ディスクを使っていない）ときは409 `cpu_idle`。
+        `timeout_ms`（既定10000）の間に止まらなければ、動いたままの状態（`status`が`running`、`timed_out`が`true`）を返す
+        （その後は/stateかイベントで待つ）。キー待ちのループなど、なかなか戻らない所でStep Overや/step-outをすると起こりうる。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cpu: { type: string, enum: [main, sub], default: main }
+                count: { type: integer, minimum: 1, maximum: 100000, default: 1 }
+                skip_interrupts: { type: boolean }
+                timeout_ms: { type: integer, minimum: 0, maximum: 600000, default: 10000 }
+      responses:
+        "200":
+          description: 止まった後（か、動いたまま）の状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/State" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /step-over:
+    post:
+      tags: [debug]
+      summary: CALL・RST・ブロック転送を飛ばして進める（Step Over）
+      description: /stepと同じ決まり（`count`・`skip_interrupts`は無い）。ほかの命令ではStep Inと同じ。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StepCommon" }
+      responses:
+        "200":
+          description: 止まった後（か、動いたまま）の状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/State" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /step-out:
+    post:
+      tags: [debug]
+      summary: 今のサブルーチンから戻るまで進める（Step Out）
+      description: スタックの先頭を戻り番地とみなす。戻り番地に見えなければ409 `cannot_step_out`。ほかは/step-overと同じ。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StepCommon" }
+      responses:
+        "200":
+          description: 止まった後（か、動いたまま）の状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/State" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /run-to:
+    post:
+      tags: [debug]
+      summary: その番地に着くまで動かす
+      description: |
+        一覧に出さない一時のブレークポイントで止める（着いたときの`reason`は`step`）。動いている間でも使える。
+        ほかのブレークポイントに先に当たれば、そこで止まる。`timeout_ms`の扱いは/stepと同じ。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address]
+              properties:
+                cpu: { type: string, enum: [main, sub], default: main }
+                address: { oneOf: [{ type: integer }, { type: string }] }
+                timeout_ms: { type: integer, default: 10000 }
+      responses:
+        "200":
+          description: 止まった後（か、動いたまま）の状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/State" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /events:
+    get:
+      tags: [debug]
+      summary: イベントを読む
+      description: |
+        `since`のカーソルより後のイベントを返す（省略は持っている中の一番古いものから）。答えの`cursor`を次の`since`に渡す。
+        `dropped`は、カーソルより後のイベントを捨ててしまったか（持てる数を超えた）。
+        記録は既定でオフ。`POST /events {"enabled":true}`でオンにする（オフのまま読むと、空の一覧と`enabled: false`）。
+        M88gnのメニューからの操作も記録する。
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { type: string, example: "e12" }
+      responses:
+        "200":
+          description: イベント
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Events" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [debug]
+      summary: 記録のオン・オフと、持つ数
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                capacity: { type: integer, minimum: 16, maximum: 100000, default: 1024 }
+      responses:
+        "200":
+          description: 今の設定（`events`は空。`cursor`は最新）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Events" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [debug]
+      summary: 記録を消す
+      responses:
+        "200":
+          description: 今の設定
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Events" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /labels:
+    get:
+      tags: [debug]
+      summary: ラベルの一覧
+      responses:
+        "200":
+          description: 一覧
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  labels:
+                    type: array
+                    items: { $ref: "#/components/schemas/Label" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /labels/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: ラベルの名前（ID。大文字・小文字を区別せずに重ならない）
+        schema: { type: string }
+    get:
+      tags: [debug]
+      summary: ラベル
+      responses:
+        "200":
+          description: ラベル
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Label" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [debug]
+      summary: ラベルを付ける（同じ名前があれば移す）
+      description: |
+        名前は英字か`_ . ? @`で始め、英字・数字と`_ . ? @ $`だけ。レジスター・条件の名前（A・HL・NZなど）は使えない。
+        使えない名前、ほかのラベルと重なる名前は400 `invalid_label`（直さない）。
+        `space`は`any`（どのバンクでも。既定）か、バンクの名前（/infoの`breakpoint_spaces`の`cpu`以外）。サブCPUは`any`だけ。
+        同じ所（CPU・番地・バンク）にほかの名前のラベルがあれば、置き換える。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address]
+              properties:
+                cpu: { type: string, enum: [main, sub], default: main }
+                space: { type: string, default: any }
+                address: { oneOf: [{ type: integer }, { type: string }] }
+      responses:
+        "200":
+          description: 付けたラベル
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Label" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [debug]
+      summary: ラベルを消す
+      responses:
+        "204":
+          description: 消した
+        default: { $ref: "#/components/responses/Error" }
+
+  /trace:
+    get:
+      tags: [debug]
+      summary: 実行した命令の記録（新しい順）
+      description: |
+        記録は、`POST /trace {"enabled":true}`（M88gnのDebug→Trace Executionと同じ）でオンにした間だけ。オンの間は少し遅くなる。
+        `text`は今のメモリを逆アセンブルしたもの（記録したときと中身が違えば違う）。
+      parameters:
+        - name: count
+          in: query
+          required: false
+          schema: { type: string, default: "100" }
+      responses:
+        "200":
+          description: 記録
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Trace" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [debug]
+      summary: 記録のオン・オフと件数（100〜1000。件数を変えると記録は消える）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                capacity: { type: integer, minimum: 100, maximum: 1000 }
+      responses:
+        "200":
+          description: 今の設定（`entries`は空）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Trace" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [debug]
+      summary: 記録を消す
+      responses:
+        "200":
+          description: 今の設定
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Trace" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /events/stream:
+    get:
+      tags: [debug]
+      summary: イベントをつないだまま受け取る（SSE）
+      description: |
+        Server-Sent Eventsで、新しいイベントを`id: e12`と`data: {...}`（/eventsのイベントと同じ形）で流す。
+        つなぐと、イベントの記録をオンにする。`Last-Event-ID`（切れてつなぎ直したとき）か`since`があれば、その後から流す。
+        どちらも無ければ、つないだ後のものだけ。持てる数を超えて捨てたものがあれば`event: dropped`を送る。
+        何も無い間は15秒ごとに`: keepalive`を送る。curlなら`curl -N $API/events/stream`で読める。
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { type: string }
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: イベントの流れ
+          content:
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+
+  /memory/find:
+    get:
+      tags: [inspect]
+      summary: メモリを探す
+      description: |
+        `hex`（16進のバイト列）か`text`（文字列。Shift_JISにして探す。`nocase=true`で英字の大文字・小文字を区別しない）を、
+        `from`〜`to`（省略はそのspaceの全部）で探し、見つけた番地を返す。パターンは1〜64バイト。ワイルドカードは無い。
+        読み方は/memoryと同じ（状態を変えない）。`max`（既定256、65536まで）を超えたら`truncated: true`。
+      parameters:
+        - $ref: "#/components/parameters/Cpu"
+        - name: space
+          in: query
+          required: true
+          schema: { type: string }
+        - name: hex
+          in: query
+          required: false
+          schema: { type: string, example: "cd0000" }
+        - name: text
+          in: query
+          required: false
+          schema: { type: string }
+        - name: nocase
+          in: query
+          required: false
+          schema: { type: boolean }
+        - name: from
+          in: query
+          required: false
+          schema: { type: string }
+        - name: to
+          in: query
+          required: false
+          schema: { type: string }
+        - name: max
+          in: query
+          required: false
+          schema: { type: string, default: "256" }
+      responses:
+        "200":
+          description: 見つけた番地
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cpu: { type: string }
+                  space: { type: string }
+                  hex: { type: string, description: "探したバイト列" }
+                  matches:
+                    type: array
+                    items: { type: integer }
+                  truncated: { type: boolean }
+        default: { $ref: "#/components/responses/Error" }
+
+  /sublog:
+    get:
+      tags: [debug]
+      summary: サブシステム（ディスクの装置）との通信の記録
+      description: |
+        メインCPUとサブCPU（ディスク側）が8255のポートFC・FD（`handshake`ならFE・FFも）に書いた値を、古い順に返す。
+        最近の4096件を持つ。記録は既定でオフ（`POST /sublog {"enabled":true}`）。オンの間は少し遅くなる。
+        `since`に前の答えの`cursor`を渡すと、その後だけを返す。`dropped`はカーソルより後のものを捨ててしまったか。
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { type: string, example: "s120" }
+      responses:
+        "200":
+          description: 記録
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubLog" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [debug]
+      summary: 記録のオン・オフと、FE・FFも記録するか
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                handshake: { type: boolean }
+      responses:
+        "200":
+          description: 今の設定（`entries`は空）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubLog" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [debug]
+      summary: 記録を消す（カーソルの番号は戻らない）
+      responses:
+        "200":
+          description: 今の設定
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubLog" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /video:
+    get:
+      tags: [inspect]
+      summary: 画面の状態（パレット・グラフィックとテキストの設定）
+      description: M88gnのVideoの窓のPaletteと同じ情報。パレットの値はR・G・Bそれぞれ0〜7。
+      responses:
+        "200":
+          description: 画面の状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Video" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /watches:
+    get:
+      tags: [debug]
+      summary: ウォッチ（値を眺める一覧。止まらない）と今の値
+      description: M88gnのウォッチの窓と同じ一覧。止まるものはブレークポイント（/breakpointsの`read`・`write`）。
+      responses:
+        "200":
+          description: 一覧
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  watches:
+                    type: array
+                    items: { $ref: "#/components/schemas/Watch" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [debug]
+      summary: ウォッチを足す
+      description: |
+        `space`はメインCPUならバンクの名前（`ram`（既定）・`n88rom`・`gvram0`など。/infoの`breakpoint_spaces`の`cpu`以外）、
+        サブCPUなら`cpu`（0000〜7FFF）。番地（`size`が2なら2バイトとも）がそのバンクに入らなければ400 `out_of_range`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WatchNew" }
+      responses:
+        "201":
+          description: 足したウォッチ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Watch" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /watches/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: 不透明なID（例`w3`）。ディスク・テープの入れ替えで一覧が入れ替わると、新しいIDになる（イベント`breakpoints_replaced`）
+        schema: { type: string }
+    get:
+      tags: [debug]
+      summary: ウォッチと今の値
+      responses:
+        "200":
+          description: ウォッチ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Watch" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [debug]
+      summary: 変える（渡した欄だけ。CPUは変えられない）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WatchNew" }
+      responses:
+        "200":
+          description: 変えた後
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Watch" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [debug]
+      summary: 消す
+      responses:
+        "204":
+          description: 消した
+        default: { $ref: "#/components/responses/Error" }
+
+  /drives:
+    get:
+      tags: [media]
+      summary: ドライブ
+      responses:
+        "200":
+          description: 2台のドライブ
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  drives:
+                    type: array
+                    items: { $ref: "#/components/schemas/Drive" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /drives/{n}/mount:
+    post:
+      tags: [media]
+      summary: ディスクを入れる
+      description: |
+        JSONならホストのファイルを開く。`application/octet-stream`ならイメージそのもの（.d88かFDX、16MBまで）を
+        一時ファイルに置いて開く（`source: upload`）。アップロードしたものの変更は、ejectで捨てる。
+      parameters:
+        - $ref: "#/components/parameters/DriveNo"
+        - name: image
+          in: query
+          required: false
+          description: バイナリのとき。ファイルの中のイメージの番号（0から）
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: name
+          in: query
+          required: false
+          description: バイナリのとき。表示用の名前
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string, description: "ホストのファイルのパス" }
+                image: { type: integer, minimum: 0, default: 0, description: "ファイルの中のイメージの番号（0から）" }
+                readonly: { type: boolean, default: false }
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: 入れた後のドライブ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Drive" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /drives/{n}/eject:
+    post:
+      tags: [media]
+      summary: ディスクを取り出す
+      parameters:
+        - $ref: "#/components/parameters/DriveNo"
+      responses:
+        "200":
+          description: "取り出した後のドライブ（`mounted: false`）"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Drive" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /drives/{n}/image:
+    get:
+      tags: [media]
+      summary: 入っているイメージを取り出す（書き込みを反映した後）
+      description: |
+        ゲストが書いた所をファイルに書いてから返す。ゲストが書き込みの途中（続けて複数のセクターを書いている最中など）なら途中までの中身になるので、
+        確実に取るなら/pauseで止めてから。
+      parameters:
+        - $ref: "#/components/parameters/DriveNo"
+      responses:
+        "200":
+          description: イメージのファイル全体
+          headers:
+            X-Sha256: { schema: { type: string } }
+            X-Image-Index: { schema: { type: integer } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
+
+  /tape:
+    get:
+      tags: [media]
+      summary: テープ
+      responses:
+        "200":
+          description: テープ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Tape" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /tape/mount:
+    post:
+      tags: [media]
+      summary: テープを入れる
+      description: |
+        JSONならホストのファイルを開く。`application/octet-stream`ならイメージそのもの（16MBまで）。
+        形式は、頭が`PC-8801 Tape Image`ならT88、ほかは`name`の拡張子（.raw/.cmt）、無ければ.cmt。.rawは読むだけ。
+        M88gnのテープの窓で編集して保存していないときは入れ替えない（409 `tape_modified`）。
+      parameters:
+        - name: name
+          in: query
+          required: false
+          description: バイナリのとき。表示用の名前（拡張子で形式を決める）
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+                readonly: { type: boolean, default: false }
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: 入れた後のテープ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Tape" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /tape/eject:
+    post:
+      tags: [media]
+      summary: テープを取り出す
+      responses:
+        "200":
+          description: "取り出した後のテープ（`mounted: false`）"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Tape" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /tape/image:
+    get:
+      tags: [media]
+      summary: 入っているテープのファイルを取り出す
+      description: |
+        ファイルの中身をそのまま返す。録音中（`/tape`の`recording: true`）のセーブはモーターが止まったときにファイルに書くので、まだ入っていない。
+        M88gnのテープの窓で編集して保存していないものも入っていない。
+      responses:
+        "200":
+          description: テープのファイル全体
+          headers:
+            X-Sha256: { schema: { type: string } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    apiToken:
+      type: apiKey
+      in: header
+      name: X-Api-Token
+      description: M88gnでトークンを設定したときだけ要る
+
+  parameters:
+    Cpu:
+      name: cpu
+      in: query
+      required: false
+      schema: { type: string, enum: [main, sub], default: main }
+    DriveNo:
+      name: n
+      in: path
+      required: true
+      description: ドライブの番号（0か1。ほかは404 `not_found`）
+      schema: { type: integer, enum: [0, 1] }
+
+  responses:
+    Error:
+      description: |
+        誤り。おもなcode：
+        - 400 `bad_request`（JSONの誤り・必須の欠け・型の違い）、`unknown_key`、`unknown_space`、`out_of_range`、`invalid_image`
+        - 401 `unauthorized`（トークンが無い・違う）
+        - 404 `not_found`（無いエンドポイント・ドライブの番号）、`file_not_found`、`not_mounted`
+        - 405 `method_not_allowed`
+        - 400 `unsupported_space`（ブレークポイント・ラベルで使えないspace）、`read_only_space`（書けないspace）、`invalid_label`
+        - 409 `tape_modified`（テープの編集を保存していない）、`not_paused`（止めてから行う操作）、`cpu_idle`（サブCPUが動いていない）、
+          `cannot_step_out`（戻り番地が見つからない）、`alu_mode`（ALUのモードのGVRAMの窓にspace=cpuで書こうとした）
+        - 413 `image_too_large`（16MBより大きい。本文全体は20MBまで）
+        - 415 `unsupported_media_type`（mountの本文がJSONでもバイナリでもない）
+        - 500 `internal`（指定のフレームまで進まないなど）
+        - 503 `busy`（M88gnが30秒答えない）
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+
+    Info:
+      type: object
+      properties:
+        api_version: { type: string, example: "1.0" }
+        app:
+          type: object
+          properties:
+            name: { type: string, example: M88gn }
+            version: { type: string, example: "1.6.0" }
+        machine_mode:
+          type: string
+          description: BASICのモード（N80はPC-8001mkII、N80V2はmkII SR）
+          enum: [V1S, V1H, V2, N, N80, N80V2, V2CD]
+        screen:
+          type: object
+          properties:
+            width: { type: integer, example: 640 }
+            height: { type: integer, example: 400 }
+        features:
+          type: array
+          items: { type: string }
+          example: [state, control, speed, keys, registers, memory, text, disasm, screenshot, drives, tape, upload, openapi, breakpoints, steps, events, memory_write, registers_write, labels, trace, events_stream, memory_find, sublog, video, watches]
+        spaces:
+          type: array
+          description: 対応しているメモリの種類。そのときの機種で使えるかは別（GVRAMは/memoryの表）
+          items: { type: string }
+        cpus:
+          type: array
+          items: { type: string, enum: [main, sub] }
+        key_names:
+          type: array
+          items: { type: string }
+        breakpoint_spaces:
+          type: array
+          description: ブレークポイント・ラベルで指定できるspace（`cpu`はブレークポイントだけ）
+          items: { type: string }
+
+    State:
+      type: object
+      properties:
+        status: { type: string, enum: [running, paused] }
+        reason:
+          type: string
+          nullable: true
+          description: |
+            止まった理由（動いている間はnull）。未知の値は「止まっている」の一種として扱うこと。
+            ブレークポイント（実行・読み書き・I/O・パターン）はどれも`breakpoint`（詳しいことは`last_break`）
+          enum: [breakpoint, step, manual, frame]
+        frame: { type: integer, description: "リセット（電源の入れ直しを含む）からのフレーム数" }
+        cycles: { type: integer, format: int64, description: "リセットからのメインCPUのクロック数（メモリのウェイト込み）" }
+        pc:
+          type: object
+          properties:
+            main: { type: integer }
+            sub: { type: integer }
+        last_break:
+          allOf: [{ $ref: "#/components/schemas/LastBreak" }]
+          nullable: true
+          description: 直近に止まったときの情報（リセットでnull）
+        drives:
+          type: array
+          items: { $ref: "#/components/schemas/Drive" }
+        tape: { $ref: "#/components/schemas/Tape" }
+        timed_out:
+          type: boolean
+          description: |
+            ステップ系（/step・/step-over・/step-out・/run-to）の答えだけにある。`timeout_ms`の間に止まらず、
+            動いたまま返したときtrue（止まって返したときはfalse）
+
+    Speed:
+      type: object
+      properties:
+        mode: { type: string, enum: [normal, multiplier, fast, unlimited] }
+        multiplier: { type: number, nullable: true, description: "fast・unlimitedのときはnull" }
+
+    KeyEvent:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [down, up, tap] }
+        key:
+          type: string
+          description: |
+            キーの名前（大文字・小文字を区別しない）。A〜Z、0〜9、RETURN、ESC、SPACE、SHIFT、RSHIFT、CTRL、GRPH、KANA、CAPS、
+            UP、DOWN、LEFT、RIGHT、F1〜F10、STOP、COPY、TAB、BS、INS、DEL、HOME、HELP、ROLLUP、ROLLDOWN、PC、ZENKAKU、KETTEI、HENKAN、
+            @、[、YEN、]、^、-、:、;、,、.、/、_、NUM0〜NUM9、NUM*、NUM+、NUM=、NUM,、NUM.、NUM-、NUM/、NUMRETURN。
+            別名：カナ・かな（KANA）、ENTER（RETURN）、CLR（HOME）、\・¥（YEN）。F6〜F10はSHIFTも押す
+        row: { type: integer, minimum: 0, maximum: 14, description: "keyの代わり。キーのマトリクスの行（ポート00〜0E）" }
+        bit: { type: integer, minimum: 0, maximum: 7 }
+        frames: { type: integer, minimum: 1, maximum: 3600, default: 2, description: "tapで押しておくフレーム数" }
+
+    Held:
+      type: object
+      properties:
+        held:
+          type: array
+          items:
+            type: object
+            properties:
+              key: { type: string }
+              row: { type: integer }
+              bit: { type: integer }
+
+    Registers:
+      type: object
+      properties:
+        cpu: { type: string, enum: [main, sub] }
+        af: { type: integer }
+        bc: { type: integer }
+        de: { type: integer }
+        hl: { type: integer }
+        af_shadow: { type: integer }
+        bc_shadow: { type: integer }
+        de_shadow: { type: integer }
+        hl_shadow: { type: integer }
+        ix: { type: integer }
+        iy: { type: integer }
+        sp: { type: integer }
+        pc: { type: integer }
+        i: { type: integer }
+        r: { type: integer }
+        iff1: { type: boolean }
+        iff2: { type: boolean }
+        im: { type: integer }
+        halted: { type: boolean }
+
+    MemoryHex:
+      type: object
+      properties:
+        cpu: { type: string }
+        space: { type: string }
+        addr: { type: integer }
+        len: { type: integer, description: "実際に返したバイト数" }
+        hex: { type: string, description: "空白なし・小文字の16進" }
+
+    Disasm:
+      type: object
+      properties:
+        cpu: { type: string }
+        addr: { type: integer }
+        instructions:
+          type: array
+          items:
+            type: object
+            properties:
+              addr: { type: integer }
+              bytes: { type: string, description: "命令のバイトの16進" }
+              text: { type: string, example: "LD   SP,0E1A0H" }
+              label: { type: string, description: "その番地にラベルがあるときだけ" }
+
+    TextCell:
+      type: object
+      properties:
+        char: { type: string, nullable: true }
+        code: { type: integer, description: "文字のコード（0〜255）" }
+        width: { type: integer, enum: [1] }
+        color: { type: integer, minimum: 0, maximum: 7, description: "白黒の属性のモードでは7" }
+        reverse: { type: boolean }
+        blink: { type: boolean }
+        semigraphic: { type: boolean }
+        secret: { type: boolean }
+        upperline: { type: boolean }
+        underline: { type: boolean }
+
+    TextFull:
+      type: object
+      properties:
+        cols: { type: integer }
+        rows: { type: integer }
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              text: { type: string, description: "その行の文字（nullは空白、後ろの空白は落とす）" }
+              cells:
+                type: array
+                items: { $ref: "#/components/schemas/TextCell" }
+
+    TextPlain:
+      type: object
+      properties:
+        cols: { type: integer }
+        rows: { type: integer }
+        text: { type: string, description: "行を改行でつないだもの" }
+
+    Drive:
+      type: object
+      required: [index, mounted]
+      properties:
+        index: { type: integer }
+        mounted: { type: boolean }
+        source: { type: string, enum: [path, upload] }
+        path: { type: string, description: "source: pathのとき" }
+        name: { type: string, description: "source: uploadで名前を渡したとき" }
+        image: { type: integer }
+        image_count: { type: integer }
+        size: { type: integer }
+        sha256: { type: string }
+        writable: { type: boolean }
+
+    Tape:
+      type: object
+      required: [mounted]
+      properties:
+        mounted: { type: boolean }
+        source: { type: string, enum: [path, upload] }
+        path: { type: string }
+        name: { type: string }
+        size: { type: integer }
+        sha256: { type: string }
+        position: { type: integer, description: "今の位置（ミリ秒）" }
+        length: { type: integer, description: "長さ（ミリ秒）" }
+        playing: { type: boolean }
+        recording: { type: boolean }
+
+    StepCommon:
+      type: object
+      properties:
+        cpu: { type: string, enum: [main, sub], default: main }
+        timeout_ms: { type: integer, minimum: 0, maximum: 600000, default: 10000 }
+
+    BreakpointNew:
+      type: object
+      properties:
+        cpu: { type: string, enum: [main, sub], default: main }
+        space: { type: string, default: cpu, description: "メモリ：cpuかバンクの名前。パターン：見るメモリ" }
+        address: { oneOf: [{ type: integer }, { type: string }], description: "メモリ・パターンの範囲の先頭" }
+        length: { type: integer, minimum: 1, default: 1 }
+        exec: { type: boolean }
+        read: { type: boolean, description: "メモリの読み。I/OならIN" }
+        write: { type: boolean, description: "メモリの書き。I/OならOUT" }
+        io: { type: boolean }
+        port: { oneOf: [{ type: integer }, { type: string }], description: "I/Oのポート（0〜255）" }
+        pattern:
+          type: object
+          properties:
+            bytes: { type: string, description: "16進（1〜64バイト）" }
+            text: { type: string, description: "文字（1〜64バイト。Shift_JISにして探す）" }
+            nocase: { type: boolean, description: "textの大文字・小文字を区別しない" }
+        enabled: { type: boolean, default: true }
+        condition: { type: string, description: "条件式（63バイトまで）" }
+        hit_count: { type: integer, minimum: 0, default: 0 }
+        comment: { type: string }
+
+    Breakpoint:
+      allOf:
+        - $ref: "#/components/schemas/BreakpointNew"
+        - type: object
+          properties:
+            id: { type: string, example: b12 }
+            hits: { type: integer, description: "条件が成り立った回数（変えると0）" }
+
+    LastBreak:
+      type: object
+      properties:
+        id: { type: string, description: "止めたブレークポイント（ブレークポイントで止まったときだけ）" }
+        cpu: { type: string, enum: [main, sub] }
+        access:
+          type: string
+          enum: [exec, read, write, in, out, pattern, step, frame, manual]
+        addr: { type: integer, description: "読み書き・実行した番地（I/Oはポート、パターンは揃った所の先頭）" }
+        space: { type: string, description: "読み書き・実行したメモリ（ramやgvram1など。ALUを通したものはalu）。メインCPUのメモリのときだけ" }
+        value: { type: integer, description: "読み書きした値（実行・INでは無い）" }
+        pc: { type: integer, description: "その命令の番地" }
+        cycle: { type: integer, format: int64, description: "止まったときのクロック数（リセットから）" }
+        cycles_since_last_break: { type: integer, format: int64, nullable: true, description: "前に止まってからのクロック数" }
+
+    Events:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        capacity: { type: integer }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/Event" }
+        cursor: { type: string, description: "次のsinceに渡す" }
+        dropped: { type: boolean }
+
+    Event:
+      type: object
+      required: [cursor, type, cycle, frame]
+      properties:
+        cursor: { type: string }
+        type:
+          type: string
+          description: 未知の種類は読み飛ばすこと。breakpoints_replacedはブレークポイント・ウォッチ・ラベルの一覧が入れ替わったとき
+          enum: [break, run, reset, drive_mount, drive_eject, tape_mount, tape_eject, breakpoints_replaced]
+        cycle: { type: integer, format: int64 }
+        frame: { type: integer }
+        reason: { type: string, description: "breakのとき" }
+        break: { $ref: "#/components/schemas/LastBreak" }
+        hard: { type: boolean, description: "resetのとき" }
+        drive: { type: integer, description: "drive_mount・drive_ejectのとき" }
+
+    Label:
+      type: object
+      properties:
+        name: { type: string }
+        cpu: { type: string, enum: [main, sub] }
+        space: { type: string, description: "anyかバンクの名前" }
+        address: { type: integer }
+
+    Trace:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        capacity: { type: integer }
+        count: { type: integer, description: "記録している件数" }
+        entries:
+          type: array
+          items:
+            type: object
+            properties:
+              cpu: { type: string }
+              pc: { type: integer }
+              sp: { type: integer }
+              depth: { type: integer, description: "CALL・RETから見た呼び出しの深さの目安" }
+              text: { type: string }
+              registers:
+                type: object
+                description: その命令を実行する直前
+                properties:
+                  af: { type: integer }
+                  bc: { type: integer }
+                  de: { type: integer }
+                  hl: { type: integer }
+                  ix: { type: integer }
+                  iy: { type: integer }
+                  sp: { type: integer }
+
+    SubLog:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        handshake: { type: boolean }
+        entries:
+          type: array
+          items:
+            type: object
+            properties:
+              cycle: { type: integer, format: int64, description: "リセットからのクロック数" }
+              from: { type: string, enum: [main, sub], description: "書いたCPU（mainならメイン→サブ）" }
+              port: { type: integer }
+              value: { type: integer }
+              pc: { type: integer, description: "OUTした命令の番地" }
+        cursor: { type: string }
+        dropped: { type: boolean }
+
+    Video:
+      type: object
+      properties:
+        graphics:
+          type: object
+          properties:
+            lines: { type: integer, enum: [200, 400] }
+            color: { type: boolean }
+            width320: { type: boolean, description: "320ドット（N80SR）" }
+            display: { type: boolean, description: "グラフィックを表示している" }
+            n80mode: { type: boolean }
+        palette:
+          type: array
+          description: パレット0〜7
+          items:
+            type: object
+            properties:
+              r: { type: integer, minimum: 0, maximum: 7 }
+              g: { type: integer, minimum: 0, maximum: 7 }
+              b: { type: integer, minimum: 0, maximum: 7 }
+        background:
+          type: object
+          properties:
+            r: { type: integer }
+            g: { type: integer }
+            b: { type: integer }
+        ports:
+          type: object
+          description: ポート30・31・32・53に書いた値
+          additionalProperties: { type: integer }
+        text:
+          type: object
+          properties:
+            cols: { type: integer, description: "表示される桁数（40桁ならCRTCの半分）" }
+            crtc_cols: { type: integer }
+            rows: { type: integer }
+            width40: { type: boolean }
+            lines_per_row: { type: integer, description: "1行のライン数（640x400の上で）" }
+            skip_line: { type: boolean }
+            color_attributes: { type: boolean, description: "色の属性のモード" }
+            attributes_per_row: { type: integer }
+            bytes_per_row: { type: integer }
+            base: { type: integer, description: "テキストの行バッファの番地（DMA）" }
+
+    WatchNew:
+      type: object
+      properties:
+        cpu: { type: string, enum: [main, sub], default: main }
+        space: { type: string, default: ram }
+        address: { oneOf: [{ type: integer }, { type: string }] }
+        size: { type: integer, enum: [1, 2], default: 1 }
+        label: { type: string, description: "31バイトまで" }
+
+    Watch:
+      type: object
+      properties:
+        id: { type: string, example: w3 }
+        cpu: { type: string, enum: [main, sub] }
+        space: { type: string }
+        address: { type: integer }
+        size: { type: integer, enum: [1, 2] }
+        label: { type: string }
+        value: { type: integer, nullable: true, description: "今の値（2バイトならリトルエンディアン）" }

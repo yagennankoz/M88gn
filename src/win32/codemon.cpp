@@ -1107,6 +1107,8 @@ BOOL CALLBACK DumpRangeDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 			SetWindowText(hdlg, ctx->title);
 			wsprintf(buf, "%.4x", ctx->from);
 			SetDlgItemText(hdlg, IDC_RANGE_START, buf);
+			AddAddrTip(hdlg, IDC_RANGE_START);		// 番地か <ラベル> の説明 (M88gn)
+			AddAddrTip(hdlg, IDC_RANGE_END);		// 番地か <ラベル> の説明 (M88gn)
 			wsprintf(buf, "%.4x", ctx->to);
 			SetDlgItemText(hdlg, IDC_RANGE_END, buf);
 			SetFocus(GetDlgItem(hdlg, IDC_RANGE_START));

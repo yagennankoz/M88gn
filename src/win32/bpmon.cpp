@@ -15,6 +15,7 @@
 #include "codemon.h"
 #include "memmon.h"
 #include "misc.h"
+#include "watchbank.h"
 #include "winexapi.h"
 
 using namespace PC8801;
@@ -123,8 +124,11 @@ void BreakMonitor::UpdateText()
 			char cc[256];
 			// 番地のラベル (M88gn。メモリの実行・読み書きのとき。説明の欄の先頭に黄色で)
 			const char* bl = (!iomode && !bp.pattern) ? LabelNow(bp.cpu, bp.addr) : 0;
-			wsprintf(cc, "%s%s%s%s", bp.cond[0] ? "if " : "", bp.cond,
-					 (bp.cond[0] && bp.comment[0]) ? "  ; " : "", bp.comment);
+			wsprintf(cc, "%s%s%s%s%s%s", bp.usebank && !bp.pattern && !bp.io ? "[" : "",
+					 bp.usebank && !bp.pattern && !bp.io ? WatchBankName(bp.bank) : "",
+					 bp.usebank && !bp.pattern && !bp.io ? "] " : "",
+					 bp.cond[0] ? "if " : "", bp.cond, (bp.cond[0] && bp.comment[0]) ? "  ; " : "");
+			lstrcat(cc, bp.comment);
 			// パターンのブレーク (M88gn): W の列に P、説明の前にパターンとバンク
 			if (bp.pattern)
 			{
@@ -233,24 +237,29 @@ void BreakMonitor::OnClick(POINT p, bool dblclick)
 //
 void BreakMonitor::ShowRowMenu(HWND hdlg, POINT p)
 {
-	if (p.y < 1)
-		return;
 	core->Lock();
 	BuildView();
 	int count = int(view.size());
 	int row = GetLine() + p.y - 1;
-	int index = (row >= 0 && row < count) ? view[row] : -1;
+	int index = (p.y >= 1 && row >= 0 && row < count) ? view[row] : -1;
 	Debugger::BreakPoint bp;
 	bool ok = index >= 0 && core->GetDebugger()->GetBreakPoint(index, &bp);
 	core->Unlock();
-	if (!ok)
-		return;
-	cursor = index;
-	Update();
+	if (ok)
+	{
+		cursor = index;
+		Update();
+	}
+	// 行の無い所でも出す (M88gn)。そのときは Add だけ
+	UINT en = ok ? 0 : MF_GRAYED;
 
-	enum { cmd_edit = 1, cmd_delete, cmd_enable, cmd_disable, cmd_code, cmd_mem };
+	enum { cmd_edit = 1, cmd_delete, cmd_enable, cmd_disable, cmd_code, cmd_mem, cmd_add, cmd_addpat };
 	HMENU hmenu = CreatePopupMenu();
-	if (!bp.io)		// I/O のポートは番地ではないので出さない
+	AppendMenu(hmenu, MF_STRING, cmd_add, "&Add...");
+	if (!iomode)
+		AppendMenu(hmenu, MF_STRING, cmd_addpat, "Add &Pattern...");
+	AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
+	if (ok && !bp.io)		// I/O のポートは番地ではないので出さない
 	{
 		char at[64], buf[96];
 		AddrLabelText(at, bp.cpu, bp.addr, true);
@@ -260,22 +269,30 @@ void BreakMonitor::ShowRowMenu(HWND hdlg, POINT p)
 		AppendMenu(hmenu, MF_STRING | (memmon ? 0 : MF_GRAYED), cmd_mem, buf);
 		AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
 	}
-	AppendMenu(hmenu, MF_STRING, cmd_edit, "&Edit...");
-	AppendMenu(hmenu, MF_STRING, cmd_delete, "&Delete");
+	AppendMenu(hmenu, MF_STRING | en, cmd_edit, "&Edit...");
+	AppendMenu(hmenu, MF_STRING | en, cmd_delete, "&Delete");
 	AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
-	AppendMenu(hmenu, MF_STRING | (bp.enabled ? MF_GRAYED : 0), cmd_enable, "E&nable");
-	AppendMenu(hmenu, MF_STRING | (bp.enabled ? 0 : MF_GRAYED), cmd_disable, "D&isable");
+	AppendMenu(hmenu, MF_STRING | (!ok || bp.enabled ? MF_GRAYED : 0), cmd_enable, "E&nable");
+	AppendMenu(hmenu, MF_STRING | (!ok || !bp.enabled ? MF_GRAYED : 0), cmd_disable, "D&isable");
 	POINT sp;
 	GetCursorPos(&sp);
 	int cmd = TrackPopupMenu(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, sp.x, sp.y, 0, hdlg, 0);
 	DestroyMenu(hmenu);
 
 	HWND owner = GetWindow(hdlg, GW_OWNER) ? GetWindow(hdlg, GW_OWNER) : GetAncestor(hdlg, GA_ROOT);
+	if (!ok)
+		memset(&bp, 0, sizeof(bp));
 	// パターンはそのバンク、ほかは今のバンク。メモリの窓は範囲に印を付ける
 	int bank = bp.pattern ? bp.patbank : 0xff;
 	uint len = Min(int(bp.length ? bp.length : 1), 0x10000 - int(bp.addr & 0xffff));
 	switch (cmd)
 	{
+	case cmd_add:
+		ShowEditDialog(-1);
+		break;
+	case cmd_addpat:
+		PostMessage(hdlg, WM_COMMAND, IDM_BP_ADDPATTERN, 0);
+		break;
 	case cmd_code:
 		if (codemon)
 			codemon->ShowAt(bp.addr, bp.cpu == Debugger::cpu_sub, bank, GetHInst(), owner);
@@ -474,6 +491,30 @@ void BreakMonitor::ShowEditDialog(int index)
 	(*EnableIME)(GetHWnd(), false);
 }
 
+// バンクのコンボ (M88gn): Any (どのバンクでも) と、ウォッチと同じバンクの一覧。サブ CPU は使えない
+void BreakMonitor::FillBankCombo(HWND hdlg)
+{
+	HWND cb = GetDlgItem(hdlg, IDC_BP_BANK);
+	if (!cb)
+		return;
+	SendMessage(cb, CB_RESETCONTENT, 0, 0);
+	int i = int(SendMessage(cb, CB_ADDSTRING, 0, (LPARAM) "Any (CPU address)"));
+	SendMessage(cb, CB_SETITEMDATA, i, (LPARAM) -1);
+	int sel = 0;
+	for (int k = 0; k < nwatchbanks; k++)
+	{
+		i = int(SendMessage(cb, CB_ADDSTRING, 0, (LPARAM) watchbanks[k].name));
+		SendMessage(cb, CB_SETITEMDATA, i, (LPARAM) watchbanks[k].type);
+		if (editusebank && watchbanks[k].type == editbank)
+			sel = i;
+	}
+	bool sub = IsDlgButtonChecked(hdlg, IDC_BP_SUBCPU) == BST_CHECKED;
+	SendMessage(cb, CB_SETCURSEL, sub ? 0 : sel, 0);
+	EnableWindow(cb, !sub);
+	if (sub)
+		editusebank = false;
+}
+
 BOOL BreakMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 {
 	char buf[64];
@@ -490,6 +531,8 @@ BOOL BreakMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 				has = core->GetDebugger()->GetBreakPoint(editindex, &bp);
 				core->Unlock();
 			}
+			if (!iomode)
+				AddAddrTip(hdlg, IDC_BP_ADDR);	// 番地か <ラベル> の説明 (M88gn)
 			if (has)
 			{
 				wsprintf(buf, "%.4x", bp.addr);
@@ -504,6 +547,7 @@ BOOL BreakMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 				SetDlgItemText(hdlg, IDC_BP_COMMENT, bp.comment);
 				SetDlgItemText(hdlg, IDC_BP_COND, bp.cond);
 				SetDlgItemInt(hdlg, IDC_BP_HITCOUNT, bp.hitcount, false);
+				editusebank = bp.usebank, editbank = bp.bank;
 				if (iomode)
 				{
 					wsprintf(buf, "%.2x", bp.addr);
@@ -519,7 +563,10 @@ BOOL BreakMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 				CheckDlgButton(hdlg, iomode ? IDC_BP_WRITE : IDC_BP_EXEC, BST_CHECKED);
 				CheckDlgButton(hdlg, IDC_BP_ENABLED, BST_CHECKED);
 				SetDlgItemText(hdlg, IDC_BP_COMMENT, "");
+				editusebank = false, editbank = 0;
 			}
+			if (!iomode)
+				FillBankCombo(hdlg);
 			if (iomode)
 			{
 				SendDlgItemMessage(hdlg, IDC_BP_ADDR, EM_LIMITTEXT, 2, 0);	// ポートは 2 桁まで
@@ -531,6 +578,19 @@ BOOL BreakMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 
 	case WM_COMMAND:
+		// バンク (M88gn): 選んだものを覚える。サブ CPU は灰色
+		if (!iomode && LOWORD(wp) == IDC_BP_BANK && HIWORD(wp) == CBN_SELCHANGE)
+		{
+			int sel = int(SendDlgItemMessage(hdlg, IDC_BP_BANK, CB_GETCURSEL, 0, 0));
+			int v = sel >= 0 ? int(SendDlgItemMessage(hdlg, IDC_BP_BANK, CB_GETITEMDATA, sel, 0)) : -1;
+			editusebank = v >= 0, editbank = uint8(v >= 0 ? v : 0);
+			return 0;
+		}
+		if (!iomode && LOWORD(wp) == IDC_BP_SUBCPU && HIWORD(wp) == BN_CLICKED)
+		{
+			FillBankCombo(hdlg);
+			return 0;
+		}
 		// I/O (M88gn): ポートや CPU が変わったら説明を出し直す
 		if (iomode && ((LOWORD(wp) == IDC_BP_ADDR && HIWORD(wp) == EN_CHANGE)
 					   || (LOWORD(wp) == IDC_BP_SUBCPU && HIWORD(wp) == BN_CLICKED)))
@@ -585,6 +645,20 @@ BOOL BreakMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 
 					GetDlgItemText(hdlg, IDC_BP_LEN, lenbuf, sizeof(lenbuf));
 					bp.length = isxdigit((uint8) lenbuf[0]) ? strtoul(lenbuf, &dum, 16) : 1;
+					// バンクの条件 (M88gn)。そのバンクに置けない番地なら知らせて閉じない
+					if (!iomode && editusebank && bp.cpu == Debugger::cpu_main)
+					{
+						const WatchBank* wb = FindWatchBank(editbank);
+						if (wb && !WatchBankFits(wb, bp.addr, Max(1, int(bp.length))))
+						{
+							char m[128];
+							wsprintf(m, "%s に置ける番地は %.4X～%.4X です。", wb->name, wb->lo, wb->hi);
+							MessageBox(hdlg, m, "Set Breakpoint", MB_OK | MB_ICONWARNING);
+							SetFocus(GetDlgItem(hdlg, IDC_BP_ADDR));
+							return 0;
+						}
+						bp.usebank = true, bp.bank = editbank;
+					}
 					if (bp.io)
 					{
 						bp.exec = false;
@@ -606,6 +680,14 @@ BOOL BreakMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 					core->Unlock();
 
 					cursor = editindex;
+				}
+				else
+				{
+					// 読めない番地は知らせて閉じない (M88gn。前は黙って閉じていた)
+					MessageBox(hdlg, iomode ? "ポートは 16 進 (00～FF) で入れてください。"
+									: "番地は 16 進 (C000・C000H・$C000・0xC000) か、<ラベルの名前> で入れてください。",
+							   "Set Breakpoint", MB_OK | MB_ICONWARNING);
+					return TRUE;
 				}
 			case IDCANCEL:
 				EndDialog(hdlg, false);

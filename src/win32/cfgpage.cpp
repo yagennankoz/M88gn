@@ -280,34 +280,14 @@ bool ConfigScreen::Clicked(HWND hdlg, HWND hwctl, UINT id)
 		config.flags ^= Config::enablepcg;
 		return true;
 
-	case IDC_SCREEN_FV15K:
-		config.flags ^= Config::fv15k;
-		return true;
-
 	case IDC_SCREEN_DIGITALPAL:
 		config.flags ^= Config::digitalpalette;
-		return true;
-
-	case IDC_SCREEN_FORCE480:
-		config.flags ^= Config::force480;
 		return true;
 
 	case IDC_SCREEN_LOWPRIORITY:
 		config.flags ^= Config::drawprioritylow;
 		return true;
-	
-	case IDC_SCREEN_FULLLINE:
-		config.flags ^= Config::fullline;
-		return true;
-
-	case IDC_SCREEN_VSYNC:
-		config.flag2 ^= Config::synctovsync;
-		return true;
-
-	case IDC_SCREEN_STRETCHX2:
-		config.flag2 ^= Config::stretchx2;
-		return true;
-	}
+		}
 	return false;
 }
 
@@ -319,25 +299,10 @@ void ConfigScreen::Update(HWND hdlg)
 
 	// misc. option
 	CheckDlgButton(hdlg, IDC_SCREEN_ENABLEPCG, BSTATE(config.flags & Config::enablepcg));
-	CheckDlgButton(hdlg, IDC_SCREEN_FV15K, BSTATE(config.flags & Config::fv15k));
 	CheckDlgButton(hdlg, IDC_SCREEN_DIGITALPAL, BSTATE(config.flags & Config::digitalpalette));
-	CheckDlgButton(hdlg, IDC_SCREEN_FORCE480, BSTATE(config.flags & Config::force480));
 	CheckDlgButton(hdlg, IDC_SCREEN_LOWPRIORITY, BSTATE(config.flags & Config::drawprioritylow));
-	CheckDlgButton(hdlg, IDC_SCREEN_FULLLINE, BSTATE(config.flags & Config::fullline));
-
-	bool f = (config.flags & Config::fullspeed) 
-		  || (config.flags & Config::cpuburst)
-		  || (config.speed != 1000);
-	CheckDlgButton(hdlg, IDC_SCREEN_VSYNC, BSTATE(config.flag2 & Config::synctovsync));
-	(void)f;
-	CheckDlgButton(hdlg, IDC_SCREEN_STRETCHX2, BSTATE(config.flag2 & Config::stretchx2));
-	// 今は効かない・意味が合わなくなった項目は、値を残したまま灰色にする
-	//	全画面時 640x480: 全画面は解像度を変えずに描くので切り替えない
-	//	VSync に同期: 値を保存するだけで使われていない (rururutan 版の時点から)
-	//	サイズを2倍: 倍率は Screen メニューの Window scale (x1～x4) で決める
-	EnableWindow(GetDlgItem(hdlg, IDC_SCREEN_FORCE480), FALSE);
-	EnableWindow(GetDlgItem(hdlg, IDC_SCREEN_VSYNC), FALSE);
-	EnableWindow(GetDlgItem(hdlg, IDC_SCREEN_STRETCHX2), FALSE);
+	// 15kHz モニターモード・偶数ラインの表示は Screen → Monitor へ移した。全画面時 640x480・VSync に同期・サイズを 2 倍は、
+	// 効かなくなっていたので外した (M88gn)
 }
 
 
@@ -839,10 +804,6 @@ bool ConfigEnv::Clicked(HWND hdlg, HWND hwctl, UINT id)
 	case IDC_ENV_KEY106:
 		config.keytype = Config::AT106;
 		return true;
-
-	case IDC_ENV_PLACESBAR:
-		config.flag2 ^= Config::showplacesbar;
-		return true;
 	}
 	return false;
 }
@@ -852,8 +813,6 @@ void ConfigEnv::Update(HWND hdlg)
 	static const int item[3] = 
 	{ IDC_ENV_KEY106, IDC_ENV_KEY98, IDC_ENV_KEY101 };
 	CheckDlgButton(hdlg, item[(config.keytype) & 3], BSTATE(true));
-	CheckDlgButton(hdlg, IDC_ENV_PLACESBAR, BSTATE(config.flag2 & Config::showplacesbar));
-	EnableWindow(GetDlgItem(hdlg, IDC_ENV_PLACESBAR), FALSE);	// 今の形のファイルダイアログは位置バーを消せないので効かない (値は残す)
 }
 
 

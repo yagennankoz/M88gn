@@ -39,6 +39,7 @@ public:
 	void SetLines(int lines);
 	void SetCrtFilter(int scan, int mask, int sharp, int bright, int glow, int pitch, int breath);
 	void SetRotation(int rot);
+	void SetPreview() { preview = true; }	// ‰æ–Ê‚Ìİ’è‚Ì‘‹‚ÌƒTƒ“ƒvƒ‹ (˜^‰æ‚É“n‚³‚È‚¢BM88gn)
 
 private:
 	enum { srcw = 640, srch = 400 };
@@ -106,5 +107,6 @@ private:
 	ID3D11RenderTargetView* recrtv;
 	ID3D11Texture2D* recstaging;
 	int recw, rech;
+	bool preview;					// ‰æ–Ê‚Ìİ’è‚Ì‘‹‚ÌƒTƒ“ƒvƒ‹
 	float lastbs;					// ‰æ–Ê‚É•`‚¢‚½‚Æ‚«‚ÌL‚Ñk‚İ‚Ì”{—¦ (˜^‰æ‚Å“¯‚¶‚à‚Ì‚ğg‚¤)
 };

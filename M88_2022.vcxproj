@@ -169,6 +169,7 @@
     <ClCompile Include="src\pc88\subsys.cpp" />
     <ClCompile Include="src\pc88\fddsound.cpp" />
     <ClCompile Include="src\pc88\tapemgr.cpp" />
+    <ClCompile Include="src\pc88\tapeimage.cpp" />
     <ClCompile Include="src\Win32\88config.cpp" />
     <ClCompile Include="src\Win32\about.cpp" />
     <ClCompile Include="src\win32\basmon.cpp" />
@@ -230,6 +231,24 @@
     <ClCompile Include="src\win32\dockhost.cpp" />
     <ClCompile Include="src\win32\dockclient.cpp" />
     <ClCompile Include="src\win32\uititle.cpp" />
+    <ClCompile Include="src\win32\uitape.cpp" />
+    <ClCompile Include="src\win32\uirecord.cpp" />
+    <ClCompile Include="src\win32\screencfg.cpp" />
+    <ClCompile Include="src\win32\apiserver.cpp" />
+    <ClCompile Include="src\win32\apijson.cpp" />
+    <ClCompile Include="src\win32\uiapi.cpp" />
+    <ClCompile Include="src\win32\uiapi2.cpp" />
+    <ClCompile Include="src\win32\uiapi3.cpp" />
+    <ClCompile Include="src\win32\uiapi4.cpp" />
+    <ClCompile Include="src\win32\uiapi5.cpp" />
+    <ClCompile Include="src\win32\apipng.cpp">
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">NotUsing</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="src\win32\recwin.cpp" />
+    <ClCompile Include="src\win32\uiloader.cpp" />
+    <ClCompile Include="src\win32\tapedecode.cpp" />
+    <ClCompile Include="src\win32\tapeview.cpp" />
     <ClCompile Include="src\win32\uitheme.cpp" />
     <ClCompile Include="src\win32\videorec.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">NotUsing</PrecompiledHeader>
@@ -348,6 +367,7 @@
     <ClInclude Include="src\pc88\fddmech.h" />
     <ClInclude Include="src\pc88\fddsound.h" />
     <ClInclude Include="src\pc88\tapemgr.h" />
+    <ClInclude Include="src\pc88\tapeimage.h" />
     <ClInclude Include="src\Win32\88config.h" />
     <ClInclude Include="src\Win32\about.h" />
     <ClInclude Include="src\win32\basmon.h" />

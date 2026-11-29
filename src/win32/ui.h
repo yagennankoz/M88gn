@@ -37,6 +37,10 @@
 #include "dbgsettings.h"
 #include "softkbd.h"
 #include "tapewin.h"
+#include "recwin.h"
+#include "apiserver.h"
+
+class JsonWriter;
 
 // ---------------------------------------------------------------------------
 
@@ -93,6 +97,13 @@ private:
 	void NewTapeImage();				// 空の T88 を作って開く (M88gn)
 	bool AskNewImageName(char* filename, const char* filter, const char* defext, const char* title);
 	void OpenTapeImage(const char* filename, bool readonly = false);
+	// テープの編集 (M88gn、uitape.cpp)
+	bool AskTapeFileName(char* filename, bool save, const char* title, const char* initial, bool cmt);
+	void UpdateTapeMenuText();
+	bool SaveTapeImage(bool as);
+	bool ConfirmTapeSave();				// 変更があれば保存するか聞く。続けてよければ true
+	void TapeEdit(int op, int row);
+	bool InsertTapeLoader(int row);		// ローダーを row 番目の前に差し込む (uiloader.cpp)
 	static void TapeNotify(void* ctx, int code);
 	void ShowOverlay(const char* msg);
 	void ApplyFullScreenMenu();			// 全画面: メニューバーを隠す・出す、知らせとランプの置き場所 (M88gn)
@@ -179,6 +190,23 @@ private:
 	WinDraw draw;
 	PC8801::WinKeyIF keyif;
 	SoftKeyboard softkbd;
+	RecordWindow recwin;			// 録音・録画の窓 (M88gn、recwin.cpp / uirecord.cpp)
+	HWND hwndrecov;					// 録っている間の「● REC」の知らせ
+	std::string recfile;			// 録っているファイル
+	DWORD recstart;					// 録り始めた時刻 (GetTickCount)
+	void UpdateRecordOverlay();
+public:
+	// Record の窓から (uirecord.cpp)
+	int GetRecordKind();			// 0: 録音 (WAV) 1: 録画 (MP4)
+	void SetRecordKind(int kind);
+	bool CanRecordVideo();
+	bool RecordActive();
+	DWORD RecordSeconds();
+	const char* RecordFileName();
+	std::string RecordNextName();
+	void RecordToggle();
+	void RecordSettings(HWND parent);
+private:
 	TapeWindow tapewin;				// テープの窓 (M88gn)
 	PC8801::Config config;
 	PC8801::WinConfig winconfig;
@@ -286,6 +314,79 @@ private:
 	LRESULT M88ClipCursor(HWND, WPARAM, LPARAM);
 	LRESULT M88TapeNotify(HWND, WPARAM, LPARAM);
 	LRESULT M88DebugBreak(HWND, WPARAM, LPARAM);
+	LRESULT M88Api(HWND, WPARAM, LPARAM);
+
+	// API (M88gn、uiapi.cpp)
+	ApiServer apiserver;
+	bool apienabled;				// M88.ini の [API] の Enabled
+	int apiport;
+	char apitoken[128];
+	bool apimanualpause;			// /pause で止めた (止まった理由を manual にする)
+	void PowerCycle(bool ask);		// 電源の入れ直し (Control → Power cycle、API の /reset {hard})
+	void ApiLoadSettings();
+	void ApiSaveSettings();
+	void ApiApply();
+	void ApiSettingsDialog();
+	static INT_PTR CALLBACK ApiDlgProc(HWND, UINT, WPARAM, LPARAM);
+	void ApiDispatch(ApiCall* call);
+	void ApiControl(ApiCall* call);
+	void ApiState(JsonWriter& w, int timedout = -1);
+	void ApiDriveObject(JsonWriter& w, int dr);
+	void ApiTapeObject(JsonWriter& w);
+	const char* ApiReason();
+	void ApiSpeed(ApiCall* call);
+	void ApiRegisters(ApiCall* call);
+	void ApiMemory(ApiCall* call);
+	bool ApiReadSpace(int cpu, const char* sname, unsigned __int64 addr, unsigned __int64 len, std::vector<uint8>* out, const char** why, uint* plo = 0, uint* phi = 0);
+	// 段階 3 (uiapi5.cpp)
+	void ApiEventStream(ApiCall* call);
+	void ApiMemoryFind(ApiCall* call);
+	void ApiSubLog(ApiCall* call);
+	void ApiVideo(ApiCall* call);
+	void ApiWatches(ApiCall* call);
+	void ApiWatchJson(JsonWriter& w, const void* watch);
+	void ApiDisasm(ApiCall* call);
+	void ApiText(ApiCall* call);
+	void ApiKeys(ApiCall* call);
+	void ApiKeysClear();
+	void ApiHeld(JsonWriter& w);
+	void ApiKeyNames(JsonWriter& w);
+	void ApiSpaceNames(JsonWriter& w);
+	void ApiTextBuffer(std::vector<uint8>* buf, uint* w, uint* h, uint* attrs, uint* bytes, uint* mode, bool* wide);
+	struct ApiHeldKey { std::string name; int row, bit; };	// API で押したままのキー (名前か行とビット)
+	std::vector<ApiHeldKey> apiheld;
+	void ApiScreenshot(ApiCall* call);
+	void ApiDrives(ApiCall* call);
+	void ApiTape(ApiCall* call);
+	void ApiEjectDisk(int dr);
+	void ApiEjectTape();
+	// アップロードで入れたイメージ (一時ファイル。取り出すと消す)
+	struct ApiImageSource { bool upload; std::string temp, name; ApiImageSource() : upload(false) {} };
+	ApiImageSource apidisk[2], apitape;
+	// 段階 2 (uiapi4.cpp)
+	void ApiBreakpoints(ApiCall* call);
+	void ApiBreakpointSpaces(JsonWriter& w);
+	void ApiStep(ApiCall* call);
+	void ApiEvents(ApiCall* call);
+	void ApiMemoryWrite(ApiCall* call);
+	void ApiRegistersWrite(ApiCall* call);
+	void ApiLabels(ApiCall* call);
+	void ApiTrace(ApiCall* call);
+	void ApiOnStop();					// 止まったとき (ShowPauseStatus から)
+	void ApiOnReset(bool hard);
+	void ApiEvent(const char* type, const std::string& extra);	// extra は ",\"key\":値" の並び
+	std::string apilastbreak;			// 直近の止まり (JSON。空なら無い)
+	unsigned __int64 apistopcycle;		// そのときのクロック数
+	bool apistopvalid;
+	struct ApiEventEntry { unsigned __int64 seq; std::string json; };
+	std::vector<ApiEventEntry> apieventlist;
+	bool apievents;						// イベントを記録する (既定はオフ)
+	int apieventcap;
+	unsigned __int64 apieventseq;
+	int apisteprest;					// /step の残りの回数
+	PC8801::Debugger::CpuTarget apistepcpu;
+	DWORD apistepdeadline;
+	bool apistepskipset, apistepskipold;	// /step の skip_interrupts (終わったら戻す)
 	LRESULT WmDropFiles(HWND, WPARAM, LPARAM);
 	LRESULT WmDisplayChange(HWND, WPARAM, LPARAM);
 	LRESULT WmKeyDown(HWND, WPARAM, LPARAM);

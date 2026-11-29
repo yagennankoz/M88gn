@@ -265,6 +265,24 @@ const char* DiskImageHolder::GetTitle(int index)
 // ---------------------------------------------------------------------------
 //	GetDisk
 //
+// ---------------------------------------------------------------------------
+//	ファイル全体を読む (M88gn。API の回収用)。書き込みで開いているとほかからは読めないので、
+//	開いているハンドルから読む。位置の起点は 0 に戻すので、使う側で GetDisk し直す
+//
+bool DiskImageHolder::ReadAll(std::string* out)
+{
+	fio.SetLogicalOrigin(0);
+	if (!fio.Seek(0, FileIO::end))
+		return false;
+	int32 size = fio.Tellp();
+	if (size < 0 || size > 64 * 1024 * 1024)
+		return false;
+	out->resize(size);
+	if (!fio.Seek(0, FileIO::begin))
+		return false;
+	return !size || fio.Read(&(*out)[0], size) == size;
+}
+
 FileIO* DiskImageHolder::GetDisk(int index)
 {
 	if (index < ndisks)
@@ -576,7 +594,7 @@ bool DiskManager::Mount
 			drive[dr].holder = 0;
 			return false;
 		}
-		memset(drive[dr].modified, 0, 164);
+		memset(drive[dr].modified, 0, sizeof(drive[dr].modified));
 		
 		drive[dr].fdu.Mount(&drive[dr].disk);
 	}
@@ -597,7 +615,7 @@ bool DiskManager::Unmount(uint dr)
 	{
 		if (drv.index >= 0)
 		{
-			for (int t=0; t<164; t++)
+			for (int t=0; t<168; t++)		// FDU のトラックの番号 (2D は 167 まで。M88gn)
 			{
 				if (drv.modified[t])
 				{
@@ -950,7 +968,7 @@ bool DiskManager::WriteTrackImage(FileIO* fio, Drive* drv, int t)
 //
 void DiskManager::Modified(int dr, int tr)
 {
-	if (0 <= tr && tr < 164 && !drive[dr].disk.IsReadOnly())
+	if (0 <= tr && tr < 168 && !drive[dr].disk.IsReadOnly())
 	{
 		drive[dr].modified[tr] = true;
 	}
@@ -960,6 +978,16 @@ void DiskManager::Modified(int dr, int tr)
 //	Update
 //	トラックの位置を変えずに更新できる変更をかきこむ
 //
+bool DiskManager::ReadImageFile(uint dr, std::string* out)
+{
+	CriticalSection::Lock lock(cs);
+	if (dr >= max_drives || !drive[dr].holder)
+		return false;
+	bool ok = drive[dr].holder->ReadAll(out);
+	drive[dr].holder->GetDisk(drive[dr].index);		// 位置の起点を戻す
+	return ok;
+}
+
 void DiskManager::Update()
 {
 	for (int d=0; d<max_drives; d++)
@@ -971,49 +999,77 @@ void DiskManager::Update()
 //
 void DiskManager::UpdateDrive(Drive* drv)
 {
-	if (!drv->holder || drv->sizechanged)
+	// M88gn: modified[] と FDU のトラックの番号は「シリンダー x 2 + 面」で、2D のディスクは FDC が 2 つずつ進めるので
+	// 「シリンダー x 4 + 面」になる。ファイルの中のトラック (trackpos・tracksize) は「シリンダー x 2 + 面」の並びなので、
+	// 2D では番号を直して引く (元は同じ番号で引いていて、ファイルの別のトラックに書くことがあった)。
+	// 置き場所に収まらないとき (トラックが大きくなった・ファイルに無いトラック) は、Unmount と同じくファイル全体を書き直す
+	if (!drv->holder || drv->index < 0)
 		return;
 
 	CriticalSection::Lock lock(cs);
 	int t;
-	for (t=0; t<164 && !drv->modified[t]; t++)
+	for (t=0; t<168 && !drv->modified[t]; t++)
 		;
-	if (t < 164)
-	{
-		FileIO* fio = drv->holder->GetDisk(drv->index);
-		if (fio)
-		{
-			for (; t<164; t++)
-			{
-				if (drv->modified[t])
-				{
-					// FDXはそのまま書き込む(というかここ使ってない？)
-					if (drv->disk.IsFdx()) {
-						drv->modified[t] = false;
-						fio->Seek(drv->trackpos[t], FileIO::begin);
-						WriteTrackImageFdx(fio, drv, t);
-						continue;
-					}
+	if (t >= 168)
+		return;
+	FileIO* fio = drv->holder->GetDisk(drv->index);
+	if (!fio)
+		return;
+	bool md2d = drv->disk.GetType() == FloppyDisk::MD2D;
 
-					FloppyDisk::Sector* sec;
-					int tracksize = 0;
-					
-					for (sec = drv->disk.GetFirstSector(t); sec; sec=sec->next)
-						tracksize += sec->size + sizeof(SectorHeader);
-					
-					if (tracksize <= drv->tracksize[t])
-					{
-						drv->modified[t] = false;
-						fio->Seek(drv->trackpos[t], FileIO::begin);
-						WriteTrackImage(fio, drv, t);
-					}
-					else
-					{
-						drv->sizechanged = true;
-						break;
-					}
-				}
+	if (!drv->sizechanged)
+	{
+		for (; t<168; t++)
+		{
+			if (!drv->modified[t])
+				continue;
+			// FDXはそのまま書き込む (WriteTrackImageFdx が位置を決める)
+			if (drv->disk.IsFdx())
+			{
+				drv->modified[t] = false;
+				WriteTrackImageFdx(fio, drv, t);
+				continue;
 			}
+
+			int f = t;					// ファイルの中のトラックの番号
+			if (md2d)
+			{
+				if (t & 2)				// 2D に無いトラック
+				{
+					drv->sizechanged = true;
+					break;
+				}
+				f = ((t >> 2) << 1) | (t & 1);
+			}
+
+			FloppyDisk::Sector* sec;
+			int tracksize = 0;
+			for (sec = drv->disk.GetFirstSector(t); sec; sec=sec->next)
+				tracksize += sec->size + sizeof(SectorHeader);
+
+			if (f < 164 && drv->trackpos[f] && tracksize <= drv->tracksize[f])
+			{
+				drv->modified[t] = false;
+				fio->Seek(drv->trackpos[f], FileIO::begin);
+				WriteTrackImage(fio, drv, t);
+			}
+			else
+			{
+				drv->sizechanged = true;
+				break;
+			}
+		}
+	}
+
+	if (drv->sizechanged && !drv->disk.IsFdx())
+	{
+		// ファイル全体を書き直す。trackpos などは古いままなので、この後も書き直す (sizechanged は戻さない)
+		uint32 disksize = GetDiskImageSize(drv);
+		if (drv->holder->SetDiskSize(drv->index, disksize))
+		{
+			fio = drv->holder->GetDisk(drv->index);
+			if (fio && WriteDiskImage(fio, drv))
+				memset(drv->modified, 0, sizeof(drv->modified));
 		}
 	}
 }

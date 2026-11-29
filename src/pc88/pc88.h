@@ -87,6 +87,7 @@ public:
 	void DeInit();
 	
 	void Reset();
+	void PowerOnMemory();		// 電源の入れ直し (M88gn): メモリを起動時の値に (この後に Reset)
 	int Proceed(uint us, uint clock, uint eff);
 	void ApplyConfig(PC8801::Config*);
 	void SetVolume(PC8801::Config*);
@@ -131,6 +132,13 @@ public:
 	bool LoadShapshot(const char* filename);
 
 	int  GetFramePeriod();
+
+	// API (M88gn): リセットからのフレーム (VSync) の数と、メインの CPU のクロック数 (ウェイト込み、64 ビット)。
+	// SetFrameStop(n) は、フレームの数が n になった VSync で止める (デバッガのブレークの仕組みで。0 なら止めない)
+	unsigned __int64 GetFrameCount() const { return framecount; }
+	unsigned __int64 GetCycleCount() { int d = int(cpu1.GetCount() - cyclelast); return cyclecount + (d > 0 ? d : 0); }
+	void SetFrameStop(unsigned __int64 n) { framestop = n; }
+	unsigned __int64 GetFrameStop() const { return framestop; }
 
 public:
 	enum SpecialPort
@@ -215,6 +223,11 @@ protected:
 	DeviceList devlist;
 	
 private:
+	unsigned __int64 framecount;	// API (M88gn): リセットからのフレームの数
+	unsigned __int64 cyclecount;	// リセットから前の VSync までのクロック数
+	uint cyclelast;					// 前の VSync のときの cpu1.GetCount()
+	unsigned __int64 framestop;		// このフレームの数になったら止める (0: 止めない)
+
 	Z80 cpu1;
 	Z80 cpu2;
 	PC8801::Debugger debugger;

@@ -188,6 +188,20 @@ void SubSystem::SetRAMPattern(uint8* ram, uint length)
 }
 
 // ---------------------------------------------------------------------------
+//	電源の入れ直し (M88gn): RAM を起動時 (InitMemory) と同じ値にする。この後にリセットする
+//
+void SubSystem::PowerOn()
+{
+	if (pbios)
+	{
+		memset(ram, 0, 0x4000);
+		InitWorkArea();
+	}
+	else
+		SetRAMPattern(ram, 0x4000);
+}
+
+// ---------------------------------------------------------------------------
 //	Reset
 //
 void IOCALL SubSystem::Reset(uint, uint)

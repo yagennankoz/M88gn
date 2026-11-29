@@ -74,6 +74,9 @@ inline const char* WatchBankName(int type)
 // addr から size バイトが、そのバンクの範囲に入るか
 inline bool WatchBankFits(const WatchBank* b, uint addr, uint size)
 {
+	if (b && (b->type == MemoryViewer::gvram0 || b->type == MemoryViewer::gvram1 || b->type == MemoryViewer::gvram2)
+		&& addr >= 0x8000 && addr + size - 1 <= 0xbfff)
+		return true;			// N80 モード (PC-8001mkII / SR) の GVRAM は 8000-BFFF (M88gn)
 	return b && addr >= b->lo && addr + size - 1 <= b->hi;
 }
 
@@ -98,7 +101,7 @@ inline void SelectWatchBank(MemoryViewer& mv, int type)
 		mv.SelectBank(MemoryViewer::n80srrom, t, ram, ram, ram);
 		break;
 	case MemoryViewer::gvram0: case MemoryViewer::gvram1: case MemoryViewer::gvram2:
-		mv.SelectBank(ram, ram, ram, t, ram);
+		mv.SelectBank(ram, ram, t, t, ram);		// C000-FFFF と、N80 の 8000-BFFF
 		break;
 	case MemoryViewer::tvram:
 		mv.SelectBank(ram, ram, ram, ram, t);

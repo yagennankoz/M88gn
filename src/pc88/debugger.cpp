@@ -23,11 +23,11 @@ namespace PC8801
 //	構築/消滅
 //
 Debugger::Debugger()
-: vm(0), hasmembreak(false), broken(false), reason(brk_none), breakcpu(cpu_main), breakaddr(0), breaklen(0), breakindex(-1), breakdata(-1), breakpc(0), suppressbreak(false),
+: vm(0), hasmembreak(false), broken(false), reason(brk_none), breakcpu(cpu_main), breakaddr(0), breaklen(0), breakindex(-1), breakdata(-1), breakpc(0), breakbank(-1), breakid(0), nextbpid(1), suppressbreak(false),
   stepmode(step_none), steptarget(cpu_main), stepfirstcheck(false), stepoveraddr(0), stepoversp(0),
   intskipenabled(true), intskip(false), intskipretaddr(0), intskipsp(0), intskipcount(0), active(false),
   tracemode(false), tracecapacity(0), tracebuf(0), tracehead(0), tracecount(0),
-  sublog(false), subloghs(false), sublogbuf(0), subloghead(0), sublogcount(0)
+  sublog(false), subloghs(false), sublogbuf(0), subloghead(0), sublogcount(0), sublogseq(0), nextwatchid(1)
 {
 	for (int c = 0; c < 2; c++)
 	{
@@ -218,7 +218,7 @@ int Debugger::FindExecBreakPoint(CpuTarget cpu, uint addr) const
 //	(呼び出し元で core->Lock()/Unlock() すること。bplist は再確保で
 //	 ポインタが動くため、VM スレッドと競合してはいけない)
 //
-int Debugger::AddBreakPoint(const BreakPoint& bp)
+int Debugger::AddBreakPoint(const BreakPoint& bp, bool merge)
 {
 	BreakPoint nb = bp;
 	nb.addr &= 0xffff;
@@ -233,11 +233,12 @@ int Debugger::AddBreakPoint(const BreakPoint& bp)
 
 	// 同一範囲(cpu/addr/length が一致)のエントリがあれば、
 	// 新規に増やさず属性を統合する
-	for (size_t i = 0; i < bplist.size(); i++)
+	for (size_t i = 0; merge && i < bplist.size(); i++)
 	{
 		BreakPoint& e = bplist[i];
 		if (e.cpu == nb.cpu && e.addr == nb.addr && e.length == nb.length && e.io == nb.io
-			&& !e.pattern && !nb.pattern)		// パターンのブレークはまとめない (M88gn)
+			&& !e.pattern && !nb.pattern		// パターンのブレークはまとめない (M88gn)
+			&& e.usebank == nb.usebank && (!e.usebank || e.bank == nb.bank))	// バンクの条件が違うものもまとめない
 		{
 			e.exec |= nb.exec;
 			e.read |= nb.read;
@@ -248,9 +249,39 @@ int Debugger::AddBreakPoint(const BreakPoint& bp)
 		}
 	}
 
+	nb.id = nextbpid++;			// 消えない番号 (M88gn。消しても使い回さない)
 	bplist.push_back(nb);
 	RebuildBreakTables();
 	return int(bplist.size()) - 1;
+}
+
+int Debugger::FindBreakPointById(uint id) const
+{
+	for (size_t i = 0; i < bplist.size(); i++)
+		if (bplist[i].id == id)
+			return int(i);
+	return -1;
+}
+
+// ---------------------------------------------------------------------------
+//	バンクの条件 (M88gn)
+//
+int Debugger::MemBank(CpuTarget cpu, uint addr, bool write)
+{
+	if (cpu != cpu_main || !vm || !vm->GetMem1())
+		return -1;
+	Memory* m = vm->GetMem1();
+	return int(write ? m->GetWrBank(addr) : m->GetRdBank(addr));
+}
+
+bool Debugger::BankMatch(const BreakPoint& bp, int bank)
+{
+	if (!bp.usebank || bp.cpu != cpu_main)
+		return true;
+	if (bank == int(bp.bank))
+		return true;
+	// ALU を通した読み書きは 3 面にかかるので、どの GVRAM を指定していても止める
+	return bank == Memory::mALU && bp.bank >= Memory::mG0 && bp.bank <= Memory::mG2;
 }
 
 bool Debugger::SetBreakPoint(int index, const BreakPoint& bp)
@@ -268,6 +299,7 @@ bool Debugger::SetBreakPoint(int index, const BreakPoint& bp)
 	nb.comment[sizeof(nb.comment)-1] = 0;
 	nb.cond[sizeof(nb.cond)-1] = 0;
 	nb.hits = 0;
+	nb.id = bplist[index].id;		// 消えない番号は変えない (M88gn)
 
 	bplist[index] = nb;
 	RebuildBreakTables();
@@ -317,9 +349,18 @@ int Debugger::AddWatch(const WatchEntry& w)
 	if (nw.size != 2)
 		nw.size = 1;
 	nw.label[sizeof(nw.label) - 1] = 0;
+	nw.id = nextwatchid++;		// 消えない番号 (M88gn)
 
 	watchlist.push_back(nw);
 	return int(watchlist.size()) - 1;
+}
+
+int Debugger::FindWatchById(uint id) const
+{
+	for (size_t i = 0; i < watchlist.size(); i++)
+		if (watchlist[i].id == id)
+			return int(i);
+	return -1;
 }
 
 bool Debugger::SetWatch(int index, const WatchEntry& w)
@@ -332,6 +373,7 @@ bool Debugger::SetWatch(int index, const WatchEntry& w)
 	if (nw.size != 2)
 		nw.size = 1;
 	nw.label[sizeof(nw.label) - 1] = 0;
+	nw.id = watchlist[index].id;
 
 	watchlist[index] = nw;
 	return true;
@@ -583,6 +625,8 @@ void Debugger::DoIOOut(CpuTarget cpu, uint port, uint data)
 	{
 		SubLogEntry& e = sublogbuf[subloghead];
 		e.tick = vm ? vm->GetCPUTick() : 0;
+		e.cycle = vm ? vm->GetCycleCount() : 0;
+		sublogseq++;
 		e.pc = lastpc[cpu];
 		e.cpu = uint8(cpu);
 		e.port = uint8(port);
@@ -674,9 +718,7 @@ struct CondEval
 	}
 	uint Mem(uint a)
 	{
-		if (!dbg || !dbg->mm[cpu] || dbg->memmid[cpu] < 0)
-			return 0;
-		return dbg->mm[cpu]->Read8P(uint(dbg->memmid[cpu]), a & 0xffff) & 0xff;
+		return dbg ? dbg->PeekCpu(cpu, a) : 0;
 	}
 	bool Reg(const char* name, uint* v);
 	int Primary();
@@ -805,6 +847,60 @@ int CondEval::Primary()
 		p = end;
 		if (base == 16 && (*p == 'H' || *p == 'h'))
 			p++;
+		return int(v);
+	}
+	// 文字 'A' (1 バイト。M88gn): その文字の値。' の中の ' と \\ は \\ を前に付ける
+	if (*p == '\'')
+	{
+		p++;
+		if (*p == '\\' && (p[1] == '\'' || p[1] == '\\'))
+			p++;
+		uint8 c = uint8(*p);
+		if (!c)
+		{
+			err = "「'」が閉じていません";
+			return 0;
+		}
+		if ((c >= 0x81 && c <= 0x9f) || (c >= 0xe0 && c <= 0xfc))
+		{
+			err = "文字は 1 バイトの字だけです (全角は使えません)";
+			return 0;
+		}
+		p++;
+		if (*p != '\'')
+		{
+			err = "「'」が閉じていません (文字は 1 字だけ)";
+			return 0;
+		}
+		p++;
+		return int(c);
+	}
+	// <ラベル> (M88gn): ラベルの番地 (番地の入れ欄と同じ書き方)
+	if (*p == '<')
+	{
+		p++;
+		Skip();
+		char name[Debugger::labelmax];
+		int n = 0;
+		while (*p && *p != '>' && *p != ' ' && n < Debugger::labelmax - 1)
+			name[n++] = *p++;
+		name[n] = 0;
+		Skip();
+		if (*p != '>')
+		{
+			err = "「>」がありません";
+			return 0;
+		}
+		p++;
+		uint v;
+		const Debugger* ld = dbg ? dbg : Debugger::current;
+		if (!(ld && ld->FindLabelAddr(name, &v)))
+		{
+			static char msg[64];
+			wsprintf(msg, "ラベル「%s」がありません", name);
+			err = msg;
+			return 0;
+		}
 		return int(v);
 	}
 	// 名前: レジスター・フラグ、無ければラベル (M88gn。ラベルに使える字 _ . ? @ $ も読む)
@@ -941,10 +1037,11 @@ const char* Debugger::CondHelp()
 		"DATA: 読み書きした値 (メモリの読み・書き、OUT。実行と IN では使えません)\r\n"
 		"ADDR: アクセスした番地・ポート\r\n"
 		"[式]: その番地の 1 バイト、W[式]: 2 バイト (CPU が今見ているメモリ)\r\n"
-		"ラベルの名前: その番地 (例: [WORK]==0、PC==START)\r\n"
+		"ラベル: <名前> でその番地 (例: [<WORK>]==0、PC==<START>)。<> を付けない名前も読みます\r\n"
+		"文字: 'A' でその文字の値 (1 バイト。例: [HL]=='A'、DATA=='*')。' は '\\'' と書きます\r\n"
 		"演算子: ( ) ! ~ - * / % + - << >> < <= > >= == != & ^ | && ||\r\n"
 		"\r\n"
-		"例:  A==3   BC>=1000   ZF && HL==0E000   [0E6CB]==0FF   DATA&80\r\n"
+		"例:  A==3   BC>=1000   ZF && HL==0E000   [0E6CB]==0FF   DATA&80   [<BUF>]=='A'\r\n"
 		"\r\n"
 		"回数 (Hit count): 条件が成り立った回数がこの数になったときから止めます (0 は毎回)。\r\n"
 		"回数はブレークポイントを変更すると 0 に戻ります。\r\n"
@@ -983,6 +1080,8 @@ int Debugger::ExecCondHit(int cpuid, uint pc)
 			continue;
 		if (pc < bp.addr || pc >= bp.addr + bp.length)
 			continue;
+		if (bp.usebank && !BankMatch(bp, MemBank(CpuTarget(cpuid), pc, false)))
+			continue;				// バンクの条件 (M88gn)
 		if (CondHit(bp, CpuTarget(cpuid), pc, pc, -1) && hit < 0)
 			hit = int(i);			// 回数を数えるため、残りも見る
 	}
@@ -1012,6 +1111,8 @@ void Debugger::UpdateActive()
 //
 void Debugger::RequestBreak(BreakReason r, CpuTarget cpu, uint addr, int index, int data)
 {
+	breakbank = -1;		// メモリの読み書き・実行のブレークは、呼んだ側が後で入れる (M88gn)
+	breakid = (index >= 0 && size_t(index) < bplist.size()) ? bplist[index].id : 0;
 	broken = true;
 	reason = r;
 	breakcpu = cpu;
@@ -1020,7 +1121,7 @@ void Debugger::RequestBreak(BreakReason r, CpuTarget cpu, uint addr, int index, 
 	breakindex = index;
 	breakdata = data;
 	// 読み書き・I/O は命令の途中で来るので、その命令の番地 (lastpc はデバッガが有効な間は正しい)
-	breakpc = (r == brk_exec || r == brk_step || r == brk_user) ? (addr & 0xffff) : lastpc[cpu & 1];
+	breakpc = (r == brk_exec || r == brk_step || r == brk_user || r == brk_frame) ? (addr & 0xffff) : lastpc[cpu & 1];
 	UpdateActive();
 }
 
@@ -1324,6 +1425,7 @@ bool Debugger::CheckExecBreak(int cpuid, uint pc)
 	if ((execbreak[cpuid][pc >> 3] & (1 << (pc & 7))) && (bi = ExecCondHit(cpuid, pc)) >= 0)
 	{
 		RequestBreak(brk_exec, CpuTarget(cpuid), pc, bi);
+		breakbank = MemBank(CpuTarget(cpuid), pc, false);		// 実行したバンク (M88gn)
 		stepmode = step_none;
 		return true;
 	}
@@ -1370,6 +1472,7 @@ uint Debugger::DoMemRead(CpuTarget cpu, uint addr)
 	if (suppressbreak || broken)
 		return data;
 
+	int bank = -2;		// 読んだバンク (要るときに 1 回だけ調べる。M88gn)
 	for (size_t i = 0; i < bplist.size(); i++)
 	{
 		const BreakPoint& bp = bplist[i];
@@ -1377,10 +1480,15 @@ uint Debugger::DoMemRead(CpuTarget cpu, uint addr)
 			continue;
 		if (addr < bp.addr || addr >= bp.addr + bp.length)
 			continue;
+		if (bank == -2)
+			bank = MemBank(cpu, addr, false);
+		if (!BankMatch(bp, bank))
+			continue;
 		if (!CondHit(bplist[i], cpu, lastpc[cpu], addr, int(data & 0xff)))
 			continue;
 
 		RequestBreak(brk_memread, cpu, addr, int(i), int(data & 0xff));
+		breakbank = bank;
 		stepmode = step_none;
 
 		// メモリアクセスは命令の途中で起きる。この命令は最後まで実行され、次の命令の前の判定
@@ -1427,11 +1535,13 @@ void Debugger::DoMemWrite(CpuTarget cpu, uint addr, uint data)
 				continue;
 			RequestBreak(brk_pattern, cpu, start, int(i), int(data & 0xff));
 			breaklen = bp.patlen;
+			breakbank = cpu == cpu_main ? int(bp.patbank) : -1;
 			stepmode = step_none;
 			return;		// DoMemRead と同じく、次の命令の前で止まる
 		}
 	}
 
+	int bank = -2;		// 書いたバンク (M88gn)
 	for (size_t i = 0; i < bplist.size(); i++)
 	{
 		const BreakPoint& bp = bplist[i];
@@ -1439,15 +1549,45 @@ void Debugger::DoMemWrite(CpuTarget cpu, uint addr, uint data)
 			continue;
 		if (addr < bp.addr || addr >= bp.addr + bp.length)
 			continue;
+		if (bank == -2)
+			bank = MemBank(cpu, addr, true);
+		if (!BankMatch(bp, bank))
+			continue;
 		if (!CondHit(bplist[i], cpu, lastpc[cpu], addr, int(data & 0xff)))
 			continue;
 
 		RequestBreak(brk_memwrite, cpu, addr, int(i), int(data & 0xff));
+		breakbank = bank;
 		stepmode = step_none;
 
 		// DoMemRead と同じく、次の命令の前で止まる (Stop(0) は呼ばない)
 		break;
 	}
+}
+
+// ---------------------------------------------------------------------------
+//	CPU から見たメモリを、状態を変えずに読む (M88gn。条件式・API)。
+//	ALU を通して読む所 (V2・N80SR の GVRAM の窓) は、ALU の比較データを変えずに読む。
+//	本来の読み口で読むと、読むだけでその後の ALU の書き込みの結果が変わってしまう
+//
+uint Debugger::PeekCpu(CpuTarget cpu, uint a)
+{
+	if (!mm[cpu] || memmid[cpu] < 0)
+		return 0;
+	a &= 0xffff;
+	if (cpu == cpu_main && vm)
+	{
+		Memory* m = vm->GetMem1();
+		if (m && m->GetRdBank(a) == Memory::mALU)
+			return m->PeekALU(a);
+	}
+	return mm[cpu]->Read8P(uint(memmid[cpu]), a) & 0xff;
+}
+
+void Debugger::PokeCpu(CpuTarget cpu, uint a, uint data)
+{
+	if (mm[cpu] && memmid[cpu] >= 0)
+		mm[cpu]->Write8P(uint(memmid[cpu]), a & 0xffff, data & 0xff);
 }
 
 // ---------------------------------------------------------------------------
@@ -1476,7 +1616,7 @@ int Debugger::PatRead(CpuTarget cpu, uint bank, uint addr)
 			return p == m->GetRAM() ? -1 : p[addr];		// 無いバンクなら GetERAM は本体の RAM を返す
 		}
 	case MemoryViewer::gvram0: case MemoryViewer::gvram1: case MemoryViewer::gvram2:
-		return addr >= 0xc000 ? m->GetGVRAM()[addr & 0x3fff].byte[bank - MemoryViewer::gvram0] : -1;
+		return addr >= 0x8000 && (addr >= 0xc000 || m->IsN80Mode()) ? m->GetGVRAM()[addr & 0x3fff].byte[bank - MemoryViewer::gvram0] : -1;	// N80 は 8000-BFFF
 	case MemoryViewer::tvram:
 		return addr >= 0xf000 ? m->GetTVRAM()[addr & 0xfff] : -1;
 	}

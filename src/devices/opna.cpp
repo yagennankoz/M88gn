@@ -1260,7 +1260,12 @@ bool OPNA::Init(uint c, uint r, bool ipflag, const char* path)
 	LoadRhythmSample(path);
 	
 	if (!adpcmbuf)
+	{
 		adpcmbuf = new uint8[0x40000];
+		// 起動時の中身を決める (M88gn。前は埋めておらず、起動のたびに違いうるので再現が取れなかった)
+		if (adpcmbuf)
+			memset(adpcmbuf, 0, 0x40000);
+	}
 	if (!adpcmbuf)
 		return false;
 

@@ -34,6 +34,11 @@ TapeManager::TapeManager()
 	clickpos = 0;
 	speed = 1;
 	serial = 0;
+	shownsec = ~0u;
+	modified = false;
+	filereadonly = false;
+	backupdone = false;
+	savedundo = 0;
 	recbegin = 0;
 	volpercent = 100;
 	lastsend = 0;
@@ -47,6 +52,9 @@ TapeManager::TapeManager()
 	sndbits = 0;
 	sndidle = 0;
 	sndqr = sndqw = 0;
+	sndrate = 0;
+	meterlv = 0;
+	meterlevel = 0;
 	datasize = 0;
 	datatype = 0;
 	pinput = 0;
@@ -145,6 +153,14 @@ bool TapeManager::Open(const char* file, bool readonly)
 		}
 		filename = file;
 		writeprotect = true;
+		filereadonly = readonly;
+		if (!filereadonly)
+		{
+			FileIO fio;
+			if (!fio.Open(file, 0))
+				filereadonly = true;
+		}
+		serial++;
 		return Rewind();
 	}
 
@@ -163,6 +179,7 @@ bool TapeManager::Open(const char* file, bool readonly)
 		if (!fio.Open(file, 0))
 			writeprotect = true;
 	}
+	filereadonly = writeprotect;
 
 	serial++;
 	if (!Rewind())
@@ -173,25 +190,54 @@ bool TapeManager::Open(const char* file, bool readonly)
 // ---------------------------------------------------------------------------
 //	T88 のタグを読む
 //
-bool TapeManager::LoadTags(const char* file)
+bool TapeManager::ReadAll(const char* file, std::vector<uint8>& b)
 {
+	b.clear();
 	FileIO fio;
 	if (!fio.Open(file, FileIO::readonly))
 		return false;
+	fio.Seek(0, FileIO::end);
+	int32 size = fio.Tellp();
+	fio.Seek(0, FileIO::begin);
+	if (size < 0)
+		return false;
+	b.resize(size);
+	return size == 0 || fio.Read(&b[0], size) == size;
+}
 
+bool TapeManager::LoadTags(const char* file)
+{
+	std::vector<uint8> b;
+	if (!ReadAll(file, b) || !LoadTagsMem(b))
+		return false;
+	// 編集のもと (M88gn)
+	imagebytes = b;
+	image.Parse(&b[0], b.size(), TapeImage::t88);
+	undo.clear();
+	savedundo = 0;
+	modified = false;
+	return true;
+}
+
+bool TapeManager::LoadTagsMem(const std::vector<uint8>& b)
+{
 	// ヘッダ確認
-	char buf[24];
-	fio.Read(buf, 24);
-	if (memcmp(buf, T88ID, 24))
+	if (b.size() < 24 || memcmp(&b[0], T88ID, 24))
 		return false;
 
 	// タグのリスト構造を展開
 	hasdata = false;
 	Tag* prv = 0;
+	size_t o = 24;
 	do
 	{
 		TagHdr hdr;
-		if (fio.Read(&hdr, 4) != 4)
+		if (o + 4 <= b.size())
+		{
+			memcpy(&hdr, &b[o], 4);
+			o += 4;
+		}
+		else
 			hdr.id = T_END, hdr.length = 0;		// END が無いまま終わっていたら、END があることにする
 
 		Tag* tag = (Tag*) new uchar[sizeof(Tag)-1+hdr.length];
@@ -203,7 +249,11 @@ bool TapeManager::LoadTags(const char* file)
 		(prv ? prv->next : tags) = tag;
 		tag->id = hdr.id;
 		tag->length = hdr.length;
-		fio.Read(tag->data, tag->length);
+		size_t n = Min(int(hdr.length), int(b.size() - o));
+		memset(tag->data, 0, tag->length);
+		if (n)
+			memcpy(tag->data, &b[o], n);
+		o += n;
 		if (tag->id == T_DATA)
 			hasdata = true;
 		prv = tag;
@@ -220,17 +270,24 @@ bool TapeManager::LoadTags(const char* file)
 //
 bool TapeManager::LoadCmt(const char* file)
 {
-	FileIO fio;
-	if (!fio.Open(file, FileIO::readonly))
+	std::vector<uint8> b;
+	if (!ReadAll(file, b) || !LoadCmtMem(b))
 		return false;
-	fio.Seek(0, FileIO::end);
-	int32 size = fio.Tellp();
-	fio.Seek(0, FileIO::begin);
+	imagebytes = b;
+	image.Parse(b.empty() ? 0 : &b[0], b.size(), TapeImage::cmt);
+	undo.clear();
+	savedundo = 0;
+	modified = false;
+	return true;
+}
+
+bool TapeManager::LoadCmtMem(const std::vector<uint8>& src)
+{
+	int32 size = int32(src.size());
 	if (size <= 0)
 		return false;
 	std::vector<uint8> buf(8 + size, 0);		// 先頭はダミーの 0x00 x8
-	if (fio.Read(&buf[8], size) != size)
-		return false;
+	memcpy(&buf[8], &src[0], size);
 	size += 8;
 
 	Tag* prv = 0;
@@ -276,81 +333,7 @@ bool TapeManager::LoadCmt(const char* file)
 	// チェックサムを確かめながらたどり、終わりの後に段の間の信号 (MARK・SPACE・無音・SPACE・MARK) を入れる。多段のローダーで、前の段を読み終えた ROM が
 	// モーターを止める前に、次の段の先頭が送られて取りこぼすのを防ぐ (実物のテープでは段の間に間がある)
 	std::vector<int> ends;
-	for (int i = 8; i + 4 <= size; )
-	{
-		if (buf[i] == 0x3a && uint8(buf[i + 1] + buf[i + 2] + buf[i + 3]) == 0)
-		{
-			int j = i + 4, blocks = 0, end = 0;
-			while (j + 1 < size && buf[j] == 0x3a)
-			{
-				int n = buf[j + 1];
-				if (n == 0)
-				{
-					end = Min(j + 3, size);
-					break;
-				}
-				if (j + n + 3 > size)
-					break;
-				uint8 s = 0;
-				for (int k = j + 1; k < j + n + 3; k++)
-					s += buf[k];
-				if (s)
-					break;
-				blocks++;
-				j += n + 3;
-			}
-			if (end && blocks)
-			{
-				ends.push_back(end);
-				i = end;
-				continue;
-			}
-		}
-		i++;
-	}
-
-	// BASIC のプログラム (D3 x10 + 名前 6 バイトのヘッダーの後) は、行の先頭の「次の行の番地」をたどって終わり
-	// (番地 0000) を探し、後ろの 00 を含めた所を終わりとする。最初の行の番地は分からないので、最初の行の終わりの 00 の
-	// 候補ごとに番地を決め、最後までつながったものを使う (行の中の数値に 00 があっても、つながりで見分ける)
-	for (int i = 8, run = 0; i < size; i++)
-	{
-		run = (buf[i] == 0xd3) ? run + 1 : 0;
-		if (run < 10 || i + 7 >= size)
-			continue;
-		run = 0;
-		int s = i + 7;							// 名前の後
-		int link1 = buf[s] | (buf[s + 1] << 8);
-		for (int p = s + 4; p < Min(size, s + 256); p++)
-		{
-			if (buf[p] != 0)
-				continue;
-			int addr = link1 - (p + 1 - s), off = s, end = 0;
-			for (int n = 0; n < 20000; n++)
-			{
-				if (off + 2 > size)
-					break;
-				int link = buf[off] | (buf[off + 1] << 8);
-				if (link == 0)
-				{
-					end = off + 2;
-					while (end < size && buf[end] == 0)
-						end++;
-					break;
-				}
-				int len = link - addr;
-				if (len < 5 || len > 300 || off + len > size || buf[off + len - 1] != 0)
-					break;
-				off += len, addr = link;
-			}
-			if (end)
-			{
-				if (end < size)
-					ends.push_back(end);
-				i = end - 1;
-				break;
-			}
-		}
-	}
+	TapeImage::CmtEnds(&buf[0], 8, size, ends);	// マシン語・BASIC のプログラムの終わり (M88gn: TapeImage と共通)
 	std::sort(ends.begin(), ends.end());
 
 	// ヘッダーを探して、その後に MARK を入れる (PicoCmt の track_header と同じ決まり)
@@ -405,6 +388,203 @@ bool TapeManager::LoadCmt(const char* file)
 }
 
 // ---------------------------------------------------------------------------
+//	テープの編集 (M88gn)
+//
+void TapeManager::FreeTags()
+{
+	if (scheduler)
+		SetTimer(0);
+	while (tags)
+	{
+		Tag* n = tags->next;
+		delete []tags;
+		tags = n;
+	}
+	pos = 0;
+	mode = T_BLANK;
+	cmtmark = 0;
+}
+
+int TapeManager::FormatOf(const char* file)
+{
+	size_t len = strlen(file);
+	return (len >= 4 && !_stricmp(file + len - 4, ".cmt")) ? TapeImage::cmt : TapeImage::t88;
+}
+
+bool TapeManager::ReloadImage()
+{
+	FreeTags();
+	bool r = image.GetFormat() == TapeImage::cmt ? LoadCmtMem(imagebytes) : LoadTagsMem(imagebytes);
+	if (!r)
+	{
+		// 空になった (.cmt のファイルを全部消したなど): 空のテープとして持つ
+		FreeTags();
+		std::vector<uint8> e;
+		e.assign(T88ID, T88ID + 24);
+		static const uint8 head[] = { 0x01, 0x00, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 };
+		e.insert(e.end(), head, head + sizeof(head));
+		if (!LoadTagsMem(e))
+			return false;
+	}
+	image.Parse(imagebytes.empty() ? 0 : &imagebytes[0], imagebytes.size(), image.GetFormat());
+	modified = undo.size() != savedundo;
+	serial++;
+	Rewind();
+	return true;
+}
+
+bool TapeManager::ApplyImage()
+{
+	std::vector<uint8> b;
+	image.Serialize(b);
+	undo.push_back(imagebytes);
+	if (undo.size() > 50)
+	{
+		undo.erase(undo.begin());
+		if (savedundo > 0)
+			savedundo--;
+		else
+			savedundo = size_t(-1);		// 保存した所は戻せない
+	}
+	imagebytes = b;
+	return ReloadImage();
+}
+
+bool TapeManager::Edit(int op, int index)
+{
+	if (!CanEdit())
+		return false;
+	bool r = false;
+	switch (op)
+	{
+	case edit_delete:		r = image.Delete(index); break;
+	case edit_duplicate:	r = image.Duplicate(index); break;
+	case edit_up:			r = image.Move(index, -1); break;
+	case edit_down:			r = image.Move(index, 1); break;
+	}
+	if (!r)
+	{
+		image.Parse(imagebytes.empty() ? 0 : &imagebytes[0], imagebytes.size(), image.GetFormat());
+		return false;
+	}
+	return ApplyImage();
+}
+
+bool TapeManager::RenameEntry(int index, const char* name)
+{
+	if (!CanEdit() || !image.Rename(index, name))
+		return false;
+	return ApplyImage();
+}
+
+bool TapeManager::InsertTape(int at, const char* file)
+{
+	if (!CanEdit())
+		return false;
+	std::vector<uint8> b;
+	if (!ReadAll(file, b))
+		return false;
+	TapeImage src;
+	if (!src.Parse(b.empty() ? 0 : &b[0], b.size(), TapeImage::Format(FormatOf(file))) || !src.Count())
+		return false;
+	image.Insert(at, src);
+	return ApplyImage();
+}
+
+// 既にあるファイルを書き換える前に、元の中身を「ファイル名.bak」に写す (M88gn)
+static void Backup(const char* file)
+{
+	if (GetFileAttributes(file) == INVALID_FILE_ATTRIBUTES)
+		return;
+	std::string bak = std::string(file) + ".bak";
+	CopyFile(file, bak.c_str(), FALSE);
+}
+
+bool TapeManager::InsertEntry(int at, const TapeImage& src, int index)
+{
+	if (!CanEdit() || index < 0 || index >= src.Count())
+		return false;
+	TapeImage one;
+	src.Extract(index, one);
+	image.Insert(at, one);
+	return ApplyImage();
+}
+
+bool TapeManager::InsertBytes(int at, const std::vector<uint8>& b, uint16 type)
+{
+	if (!CanEdit() || b.empty())
+		return false;
+	TapeImage src;
+	src.Parse(&b[0], b.size(), TapeImage::cmt);
+	image.Insert(at, src, type);
+	return ApplyImage();
+}
+
+bool TapeManager::MoveEntry(int index, int slot)
+{
+	if (!CanEdit())
+		return false;
+	if (!image.MoveTo(index, slot))
+		return false;
+	return ApplyImage();
+}
+
+static bool WriteAll(const char* file, const std::vector<uint8>& b)
+{
+	FileIO fio;
+	if (!fio.Open(file, FileIO::create))
+		return false;
+	return b.empty() || fio.Write(&b[0], int32(b.size())) == int32(b.size());
+}
+
+bool TapeManager::ExportEntry(int index, const char* file)
+{
+	if (!tags || wave || index < 0 || index >= image.Count())
+		return false;
+	TapeImage one;
+	image.Extract(index, one);
+	std::vector<uint8> b;
+	one.SerializeAs(TapeImage::Format(FormatOf(file)), b);
+	Backup(file);
+	return WriteAll(file, b);
+}
+
+bool TapeManager::SaveTape(const char* file)
+{
+	if (!tags || wave)
+		return false;
+	bool same = !file || !_stricmp(file, filename.c_str());
+	if (same && filereadonly)
+		return false;
+	const char* f = file ? file : filename.c_str();
+	std::vector<uint8> b;
+	image.SerializeAs(TapeImage::Format(FormatOf(f)), b);
+	// バックアップ: 開いているファイルは開いてから最初に保存するときだけ (.bak は編集を始める前の中身)、
+	// ほかのファイルは置き換えるたびに
+	if (!same || !backupdone)
+		Backup(f);
+	if (same)
+		backupdone = true;
+	if (!WriteAll(f, b))
+		return false;
+	if (same && FormatOf(f) == image.GetFormat())
+	{
+		savedundo = undo.size();
+		modified = false;
+	}
+	return true;
+}
+
+bool TapeManager::UndoEdit()
+{
+	if (!CanUndo())
+		return false;
+	imagebytes = undo.back();
+	undo.pop_back();
+	return ReloadImage();
+}
+
+// ---------------------------------------------------------------------------
 //	空の T88 (ヘッダー・バージョン・END だけ) を作る
 //
 bool TapeManager::CreateNew(const char* file)
@@ -431,6 +611,13 @@ bool TapeManager::Close()
 	}
 	filename.clear();
 	writeprotect = false;
+	filereadonly = false;
+	backupdone = false;
+	modified = false;
+	undo.clear();
+	savedundo = 0;
+	imagebytes.clear();
+	image = TapeImage();
 	hasdata = false;
 	cmt = false;
 	cmtmark = 0;
@@ -589,15 +776,15 @@ std::string TapeManager::CueLabel(Tag* t, std::string* detail)
 
 	// 頭の 32 バイト (DATA が分かれていてもつなぐ)。頭の 00 は飛ばす (.cmt はダミーの 00 を入れている。
 	// 録音したテープでも、リーダーの終わりに 00 が入ることがある)
-	uint8 p[32];
+	uint8 p[48];
 	int len = 0;
 	bool lead = true;
-	for (n = t ? t->next : tags; n && !IsCuePoint(n) && len < 32; n = n->next)
+	for (n = t ? t->next : tags; n && !IsCuePoint(n) && len < 48; n = n->next)
 	{
 		if (n->id != T_DATA)
 			continue;
 		DataTag* d = (DataTag*) n->data;
-		for (int i = 0; i < d->length && len < 32; i++)
+		for (int i = 0; i < d->length && len < 48; i++)
 		{
 			if (lead && d->data[i] == 0)
 				continue;
@@ -624,10 +811,40 @@ std::string TapeManager::CueLabel(Tag* t, std::string* detail)
 		wsprintf(buf, "BASIC \"%s\"", name);
 		return buf;
 	}
-	// マシン語 (モニターの W の形式): 3A アドレス (上位・下位) チェックサム
-	if (len >= 4 && p[0] == 0x3a && uint8(p[1] + p[2] + p[3]) == 0)
+	// N88-BASIC のモニターの形式: $$$ + 名前 6 文字 (前に空白があることもある) の後にレコード (M88gn)
+	char mname[8] = "";
+	int q = 0;
+	while (q < 4 && q + 9 <= len && p[q] == ' ')
+		q++;
+	if (q + 9 <= len && p[q] == '$' && p[q + 1] == '$' && p[q + 2] == '$')
 	{
-		wsprintf(buf, "Machine code %.2X%.2X", p[1], p[2]);
+		int m = 0;
+		for (int i = 0; i < 6; i++)
+		{
+			uint8 c = p[q + 3 + i];
+			mname[m++] = (c >= 0x20 && c < 0x7f) || (c >= 0xa1 && c <= 0xdf) ? char(c) : ' ';
+		}
+		while (m > 0 && mname[m - 1] == ' ')
+			m--;
+		mname[m] = 0;
+		q += 9;
+		while (q < len && p[q] == 0)
+			q++;
+	}
+	else
+		q = 0;
+	// マシン語 (モニターの W の形式): 3A アドレス (上位・下位) チェックサム
+	if (q + 4 <= len && p[q] == 0x3a && uint8(p[q + 1] + p[q + 2] + p[q + 3]) == 0)
+	{
+		if (mname[0])
+			wsprintf(buf, "MC \"%s\" %.2X%.2X", mname, p[q + 1], p[q + 2]);
+		else
+			wsprintf(buf, "MC %.2X%.2X", p[q + 1], p[q + 2]);
+		return buf;
+	}
+	if (mname[0])
+	{
+		wsprintf(buf, "Monitor file \"%s\"", mname);
 		return buf;
 	}
 	return "Data";
@@ -935,7 +1152,15 @@ void IOCALL TapeManager::Timer(uint)
 	// － 今の位置) が短くなったり無くなったりする
 	if (!cmtmark)
 		tick += (cmt && mode == T_DATA) ? 44 : timercount;
-	statusdisplay.Show(50, 0, "tape: %d", tick);
+	{
+		// テープの位置 (M88 の元は内部の数をそのまま出していた。M88gn は分:秒)
+		uint sec = tick / 4800;
+		if (sec != shownsec)
+		{
+			shownsec = sec;
+			statusdisplay.Show(50, 0, "Tape: %d:%.2d", sec / 60, sec % 60);
+		}
+	}
 
 	if (cmtmark == 1)
 	{
@@ -1279,6 +1504,7 @@ bool IFCALL TapeManager::Connect(ISoundControl* sc)
 bool IFCALL TapeManager::SetRate(uint rate)
 {
 	sndstep = rate ? uint32(1200.0 * 4294967296.0 / rate) : 0;
+	sndrate = rate;
 	sndwvdt = rate ? 1000000.0 / rate : 0;
 	MakeClick(rate);
 	return true;
@@ -1375,6 +1601,10 @@ void IFCALL TapeManager::Mix(int32* dest, int nsamples)
 		sndwvreq = 0;
 	}
 
+	// レベルメーター (M88gn): 信号のあるサンプルを数える。2400Hz はテープの高い音の減りとして 0.8 倍
+	const int nmix = nsamples;
+	__int64 msum = 0;
+
 	for (; nsamples > 0; nsamples--, dest += 2)
 	{
 		// リレーの音
@@ -1397,6 +1627,8 @@ void IFCALL TapeManager::Mix(int32* dest, int nsamples)
 				int s = wvlevel[sndwvidx] ? a : -a;
 				dest[0] += s;
 				dest[1] += s;
+				uint32 half = sndwvidx ? wvhalf[sndwvidx] - wvhalf[sndwvidx - 1] : 416;
+				msum += half < 312 ? 819 : 1024;
 			}
 			sndwvcur += sndwvdt;
 			continue;
@@ -1450,7 +1682,20 @@ void IFCALL TapeManager::Mix(int32* dest, int nsamples)
 			int s = (tphase & 0x80000000) ? -a : a;
 			dest[0] += s;
 			dest[1] += s;
+			msum += freq == 2 ? 819 : 1024;
 		}
+	}
+
+	// レベルメーター: 上がるときは時定数 30ms、下がるときは 300ms で追いかける
+	if (nmix > 0 && sndrate)
+	{
+		double target = double(msum) / (1024.0 * nmix);
+		double t = double(nmix) / sndrate;
+		double tau = target > meterlv ? 0.03 : 0.3;
+		meterlv += (target - meterlv) * (1.0 - exp(-t / tau));
+		if (meterlv < 0.0005)
+			meterlv = 0;
+		meterlevel = int(meterlv * 10000 + 0.5);
 	}
 }
 
@@ -1522,7 +1767,7 @@ void TapeManager::SetRecord(bool on)
 {
 	if (on)
 	{
-		if (!tags || writeprotect || recarm || NeedAppendConfirm())
+		if (!tags || writeprotect || recarm || NeedAppendConfirm() || modified)	// 編集を保存していなければ録音しない (M88gn)
 			return;
 		recarm = true;
 		appendok = true;

@@ -257,7 +257,7 @@ bool SoundDumpPipe::DumpStart(char* filename)
 	
 	dumpstate_ = STANDBY;
 	dumpedsample_ = 0;
-	statusdisplay.Show(100, 0, "ò^âπë“ã@íÜÅ`");
+	statusdisplay.Show(100, 0, "Recording sound (waiting for sound)");
 	return true;
 }
 
@@ -280,7 +280,7 @@ bool SoundDumpPipe::DumpStop()
 
 		int curtime = dumpedsample_ / dumprate_;
 		statusdisplay.Show
-			(100, 2500, "ò^âπèIóπ [%.2d:%.2d] %s", curtime/60, curtime%60, dumpfile_.c_str());
+			(100, 2500, "Sound saved [%.2d:%.2d] %s", curtime/60, curtime%60, dumpfile_.c_str());
 	}
 	return true;
 }
@@ -345,7 +345,7 @@ void SoundDumpPipe::Dump(Sample* dest, int samples)
 		if (prevtime != curtime)
 		{
 			statusdisplay.Show
-				(101, 0, "ò^âπíÜ [%.2d:%.2d] %s", curtime / 60, curtime % 60, dumpfile_.c_str());
+				(101, 0, "Recording sound [%.2d:%.2d] %s", curtime / 60, curtime % 60, dumpfile_.c_str());
 		}	
 	}
 }

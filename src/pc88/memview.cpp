@@ -101,7 +101,16 @@ void MemoryViewer::SelectBank(Type a0, Type a6, Type a8, Type ac, Type af)
 #ifdef Z80C_STATISTICS
 	stat = z80->GetStatistics();
 #endif
-	bus.SetMemorys(0x8000, 0x4000, mem1->GetRAM()+0x8000);	// $8000-$bfff ‚Íí‚É RAM
+	if (a8 == gvram0 || a8 == gvram1 || a8 == gvram2)
+	{
+		// N80 ƒ‚[ƒh (PC-8001mkII / SR) ‚Ì GVRAM ‚Í $8000-$bfff ‚Éo‚é (M88gn)
+		static const MemoryBus::ReadFuncPtr rdfunc8[3]  = { RdGV0, RdGV1, RdGV2 };
+		static const MemoryBus::WriteFuncPtr wrfunc8[3] = { WrGV0, WrGV1, WrGV2 };
+		int n = a8 - gvram0;
+		bus.SetFuncs(0x8000, 0x4000, this, rdfunc8[n], wrfunc8[n]);
+	}
+	else
+		bus.SetMemorys(0x8000, 0x4000, mem1->GetRAM()+0x8000);	// $8000-$bfff ‚Í RAM
 
 	if (ac == gvram0 || ac == gvram1 || ac == gvram2)
 	{

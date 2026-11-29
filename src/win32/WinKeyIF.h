@@ -10,6 +10,7 @@
 
 #include "device.h"
 #include "CritSect.h"
+#include <vector>
 
 // ---------------------------------------------------------------------------
 namespace PC8801
@@ -43,7 +44,18 @@ public:
 
 	// ソフトウェアキーボード
 	void SetSoftKeys(const uint8* keys);	// 押しているキー (ポート 0～15 のビット。1 = 押している)
-	void GetMatrix(uint8* keys);			// PC-8801 に見えているキー (ポート 0～15。1 = 押している)
+	void GetMatrix(uint8* keys);
+	// API (M88gn): キーの注入。並べた順に VSync ごとに進める (tap は frames の間押して離し、1 フレーム空ける)
+	struct ApiKeyEvent
+	{
+		enum { down = 0, up = 1, tap = 2, wait = 3 };
+		int type;
+		uint8 bits[16];
+		int frames;
+	};
+	void ApiQueue(const std::vector<ApiKeyEvent>& ev);
+	void ApiClear();						// 全部離し、まだ進めていないものも捨てる
+	bool ApiBusy();							// まだ進めていないものがある			// PC-8801 に見えているキー (ポート 0～15。1 = 押している)
 
 	const Descriptor* IFCALL GetDesc() const { return &descriptor; }
 
@@ -86,7 +98,16 @@ private:
 	uint8 keystate[512];
 	LONG shiftuptime;					// 最後に Shift が離されたときのメッセージの時刻
 	bool shiftupvalid;
-	volatile uint8 softkey[16];			// ソフトウェアキーボードで押しているキー (1 = 押している)
+	volatile uint8 softkey[16];
+	// API (M88gn)
+	void ApiStep();
+	CriticalSection apics;
+	std::vector<ApiKeyEvent> apiqueue;
+	uint8 apihold[16], apitap[16];
+	volatile uint8 apikey[16];			// API で押しているキー (apihold | apitap)
+	bool apitapstarted;
+	int apilead;				// down・up の後、次の tap を押し始めるまでのフレーム数 (M88gn)
+	int apiremain;			// ソフトウェアキーボードで押しているキー (1 = 押している)
 
 	// Burst mode・全力駆動 (M88gn)。エミュレーターの中の時間が実時間より速く進むので、
 	// キーを普通に押しただけでも PC-8801 からは長く押したように見え、キーリピートで同じ文字が大量に入る。

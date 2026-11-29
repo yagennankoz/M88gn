@@ -62,12 +62,16 @@ public:
 	uint8* GetDirtyFlag() { return dirty; }
 	
 	uint IFCALL GetRdBank(uint addr);
+	void PowerOn();						// 電源の入れ直し (M88gn): RAM・GVRAM・テキスト VRAM・拡張 RAM を起動時の値に
+	uint PeekALU(uint addr);			// ALU を通した読みと同じ値を、比較データ (alureg) を変えずに返す (M88gn。デバッガ用)
 	uint IFCALL GetWrBank(uint addr);
 	
 	uint IFCALL GetStatusSize();
 	bool IFCALL LoadStatus(const uint8* status);
 	bool IFCALL SaveStatus(uint8* status);
 	bool IsN80Ready() { return !!n80rom; }
+	bool IsN80Mode() { return n80mode; }		// N80 モードで動いている (M88gn)
+	bool IsN80SRMode() { return n80mode && n80srmode; }	// N80SR (GVRAM が 3 面)
 	bool IsN80V2Ready() { return !!n80v2rom; }
 	bool IsCDBIOSReady() { return !!cdbios; }
 

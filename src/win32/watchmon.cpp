@@ -222,30 +222,37 @@ void WatchMonitor::OnClick(POINT p, bool dblclick)
 //
 void WatchMonitor::ShowRowMenu(HWND hdlg, POINT p)
 {
-	if (p.y < 1)
-		return;
 	core->Lock();
 	int index = GetLine() + p.y - 1;
 	Debugger::WatchEntry w;
-	bool ok = index >= 0 && core->GetDebugger()->GetWatch(index, &w);
+	memset(&w, 0, sizeof(w));
+	bool ok = p.y >= 1 && index >= 0 && core->GetDebugger()->GetWatch(index, &w);
 	core->Unlock();
-	if (!ok)
-		return;
-	cursor = index;
-	Update();
+	if (ok)
+	{
+		cursor = index;
+		Update();
+	}
+	// 行の無い所でも出す (M88gn)。そのときは Add だけ
+	UINT en = ok ? 0 : MF_GRAYED;
 
-	enum { cmd_code = 1, cmd_mem, cmd_edit, cmd_value, cmd_delete };
+	enum { cmd_code = 1, cmd_mem, cmd_edit, cmd_value, cmd_delete, cmd_add };
 	HMENU hmenu = CreatePopupMenu();
-	char at[64], buf[96];
-	AddrLabelText(at, w.cpu, w.addr, true);
-	wsprintf(buf, "Show %s in &Code", at);
-	AppendMenu(hmenu, MF_STRING | (codemon ? 0 : MF_GRAYED), cmd_code, buf);
-	wsprintf(buf, "Show %s in &Memory", at);
-	AppendMenu(hmenu, MF_STRING | (memmon ? 0 : MF_GRAYED), cmd_mem, buf);
+	AppendMenu(hmenu, MF_STRING, cmd_add, "&Add...");
 	AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
-	AppendMenu(hmenu, MF_STRING, cmd_edit, "&Edit...");
-	AppendMenu(hmenu, MF_STRING, cmd_value, "Edit &Value...");
-	AppendMenu(hmenu, MF_STRING, cmd_delete, "&Delete");
+	char at[64], buf[96];
+	if (ok)
+	{
+		AddrLabelText(at, w.cpu, w.addr, true);
+		wsprintf(buf, "Show %s in &Code", at);
+		AppendMenu(hmenu, MF_STRING | (codemon ? 0 : MF_GRAYED), cmd_code, buf);
+		wsprintf(buf, "Show %s in &Memory", at);
+		AppendMenu(hmenu, MF_STRING | (memmon ? 0 : MF_GRAYED), cmd_mem, buf);
+		AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
+	}
+	AppendMenu(hmenu, MF_STRING | en, cmd_edit, "&Edit...");
+	AppendMenu(hmenu, MF_STRING | en, cmd_value, "Edit &Value...");
+	AppendMenu(hmenu, MF_STRING | en, cmd_delete, "&Delete");
 	POINT sp;
 	GetCursorPos(&sp);
 	int cmd = TrackPopupMenu(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, sp.x, sp.y, 0, hdlg, 0);
@@ -255,6 +262,9 @@ void WatchMonitor::ShowRowMenu(HWND hdlg, POINT p)
 	bool sub = w.cpu == Debugger::cpu_sub;
 	switch (cmd)
 	{
+	case cmd_add:
+		ShowEditDialog(-1);
+		break;
 	case cmd_code:
 		if (codemon)
 			codemon->ShowAt(w.addr, sub, w.bank, GetHInst(), owner);
@@ -391,6 +401,7 @@ BOOL WatchMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 	{
 	case WM_INITDIALOG:
 		{
+			AddAddrTip(hdlg, IDC_WATCH_ADDR);	// 番地か <ラベル> の説明 (M88gn)
 			Debugger::WatchEntry w;
 			bool has = false;
 			if (editindex >= 0)
@@ -479,6 +490,11 @@ BOOL WatchMonitor::EDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 					core->Unlock();
 
 					cursor = editindex;
+				}
+				else
+				{
+					MessageBox(hdlg, "番地は 16 進 (C000・C000H・$C000・0xC000) か、<ラベルの名前> で入れてください。", "Set Watch", MB_OK | MB_ICONWARNING);
+					return TRUE;		// 閉じない (M88gn)
 				}
 			case IDCANCEL:
 				EndDialog(hdlg, false);

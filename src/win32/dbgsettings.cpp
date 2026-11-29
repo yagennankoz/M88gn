@@ -85,6 +85,10 @@ bool SaveDebugSettings(Debugger* dbg, const char* diskimage)
 		}
 		if (!WritePrivateProfileString("Breakpoints", key, bp.pattern ? pv : 0, path))
 			ok = false;
+		// バンクの条件 (M88gn): バンクの名前 (無ければどのバンクでも)
+		wsprintf(key, "BPB%d", i);
+		if (!WritePrivateProfileString("Breakpoints", key, bp.usebank ? WatchBankName(bp.bank) : 0, path))
+			ok = false;
 	}
 
 	WritePrivateProfileString("Watch", 0, 0, path);
@@ -208,6 +212,17 @@ bool LoadDebugSettings(Debugger* dbg, const char* diskimage, int* renamed)
 					bp.patflags = uint8(flags);
 					bp.exec = bp.read = bp.write = false;
 				}
+			}
+		}
+		// バンクの条件 (M88gn)
+		{
+			char bn[32];
+			wsprintf(key, "BPB%d", i);
+			if (GetPrivateProfileString("Breakpoints", key, "", bn, sizeof(bn), path) && bn[0])
+			{
+				const WatchBank* wb = FindWatchBankByName(bn);
+				if (wb && !bp.pattern && !bp.io)
+					bp.usebank = true, bp.bank = uint8(wb->type);
 			}
 		}
 		// 復元した BP は必ず無効な状態から始める。有効なまま復元すると

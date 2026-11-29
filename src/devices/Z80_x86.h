@@ -66,6 +66,8 @@ public:
 	void SetPC(uint n) { inst = (uint8*)n; instbase = 0; instpage = (uint8*)-1; instlim = 0; }
 	const Z80Reg& GetReg() { return reg; }
 	bool IsIntr() { return !!intr; }
+	bool IsHalted() const { return waitstate != 0; }		// HALT で止まっている (API。M88gn)
+	uint GetR() const { return ((reg.r.w.af >> 24) & 0x7f) | (reg.rreg7 & 0x80); }	// R (下の 7 ビットは AF の最上位に持つ)
 
 	// デバッガ (M88am のデバッガを使うため。Z80C と同じ形)
 	//	SetDebugHook: 1 命令ごとに呼ぶフックを登録する。SetDebugActive が立っている間だけ、命令ごとのループと

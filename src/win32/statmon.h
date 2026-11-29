@@ -13,6 +13,8 @@
 
 // ---------------------------------------------------------------------------
 
+class ApiServer;
+
 namespace PC8801
 {
 
@@ -27,6 +29,8 @@ public:
 	// 止まっている間に WinUI::ShowPauseStatus から呼ぶ。止まった理由を覚え、
 	// ステータスバーに出す短い説明 (brief) を返す。lap は前に止まってからのクロック数の説明
 	void CaptureStop(char* brief, int size, const char* lap);
+	// API の待ち受けの状態を出す (M88gn)。enabled は設定でオンか
+	void SetApiServer(ApiServer* s, const bool* enabled) { apiserver = s, apienabled = enabled; }
 
 private:
 	void UpdateText();
@@ -34,6 +38,8 @@ private:
 	void PutBreakPoint();		// 止めたブレークポイントの中身
 
 	WinCore* core;
+	ApiServer* apiserver;
+	const bool* apienabled;
 
 	// 最後に止まったときの情報
 	bool hasstop;

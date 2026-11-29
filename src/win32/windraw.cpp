@@ -557,6 +557,31 @@ void WinDraw::SetGUIFlag(bool usegui)
 //	dest	変換した BMP の置き場所、置けるだけの領域が必要。
 //	ret		巧くできたかどうか
 //
+// ---------------------------------------------------------------------------
+//	API のスクリーンショット (M88gn): 描画の部品が持つ 640x400 のパレット番号の絵を、パレットで色にする
+//
+bool WinDraw::GetScreenBGR(uint8* dest)
+{
+	csdraw.lock();
+	bool ok = false;
+	uint8* s;
+	int bpl;
+	if (draw && draw->Lock(&s, &bpl))
+	{
+		for (int y = 0; y < 400; y++, s += bpl)
+			for (int x = 0; x < 640; x++)
+			{
+				const PALETTEENTRY& p = palette[s[x]];
+				*dest++ = p.peBlue, *dest++ = p.peGreen, *dest++ = p.peRed;
+			}
+		draw->Unlock();
+		refresh = 1;		// 部品の Unlock が書き直しの印を落とすことがあるので、次は全体を描き直す
+		ok = true;
+	}
+	csdraw.unlock();
+	return ok;
+}
+
 int WinDraw::CaptureScreen(uint8* dest)
 {
 	const bool half = false;

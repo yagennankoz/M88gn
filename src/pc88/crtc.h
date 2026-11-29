@@ -45,6 +45,7 @@ public:
 	void ApplyConfig(const Config* config);
 	int GetFramePeriod();
 	// デバッガの Video の窓用 (M88gn): テキストの幅・高さ・1 行の属性の数・1 行のバイト数・モード
+	bool IsWideFont() const { return widefont; }	// 40 桁 (1 文字を横 2 倍。偶数の桁だけ出す。API。M88gn)
 	void GetDebugInfo(uint* w, uint* h, uint* attrs, uint* bytes, uint* m, uint* lines = 0) const
 	{
 		*w = width, *h = height, *attrs = attrperline, *bytes = linesize, *m = mode;

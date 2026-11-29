@@ -13,6 +13,7 @@
 #include "ui.h"
 #include "dbgbuttons.h"
 #include "uitheme.h"
+#include "screencfg.h"
 #include "videorec.h"
 #include "dpi.h"
 
@@ -51,7 +52,7 @@ using namespace PC8801;
 //
 WinUI::WinUI(HINSTANCE hinstance)
 : hinst(hinstance), hwnd(0), diskmgr(0), tapemgr(0),
-  fullscreen(false)
+  fullscreen(false), hwndrecov(0), recstart(0)
 {
 	timerid = 0;
 	point.x = point.y = 0;
@@ -163,6 +164,7 @@ bool WinUI::InitM88(const char* cmdline)
 		return false;
 	tapemgr->SetNotify(TapeNotify, this);
 	tapewin.Init(hinst, hwnd, &core);
+	recwin.Init(hinst, hwnd, this);		// 録音・録画の窓 (M88gn)
 	tapewin.SetTape(tapemgr);
 
 	
@@ -181,6 +183,7 @@ bool WinUI::InitM88(const char* cmdline)
 	tracemon.Init(&core);
 	mnemmon.Init();
 	statmon.Init(&core);
+	statmon.SetApiServer(&apiserver, &apienabled);	// API の待ち受けの状態 (M88gn)
 	lapmon.Init(&core);
 	lblmon.Init(&core);
 	PC8801::SetLabelCore(&core);		// ラベルを窓のあちこちで使う (M88gn)
@@ -234,6 +237,8 @@ bool WinUI::InitM88(const char* cmdline)
 	tapewin.SetPlacement(config.tapewinx, config.tapewiny, config.tapewinw, config.tapewinh);
 	if (config.tapewinshow)
 		tapewin.Show(true);
+	if (GetPrivateProfileInt("RecordWindow", "Show", 0, PC8801::GetM88IniPath()))
+		recwin.Show(true);
 	
 	//	リセット
 	LOG1("%d\treset\n", timeGetTime());
@@ -262,6 +267,7 @@ void WinUI::CleanupM88()
 	config.softkbdshow = softkbd.IsShown();
 	tapewin.GetPlacement(&config.tapewinx, &config.tapewiny, &config.tapewinw, &config.tapewinh);
 	config.tapewinshow = tapewin.IsShown();
+	WritePrivateProfileString("RecordWindow", "Show", recwin.IsShown() ? "1" : "0", PC8801::GetM88IniPath());
 	PC8801::Config cfg = config;
 	PC8801::SaveConfig(&cfg, m88ini, true);
 	core.Cleanup();
@@ -570,6 +576,18 @@ int WinUI::Main(const char* cmdline)
 		}
 		layoutguard--;
 		UpdateDockButtons();
+		// API (M88gn): 設定でオンなら待ち受ける
+		apimanualpause = false;
+		apistopvalid = false;
+		apievents = false;
+		apieventcap = 1024;
+		apieventseq = 0;
+		apisteprest = 0;
+		apistepcpu = PC8801::Debugger::cpu_main;
+		apistepdeadline = 0;
+		apistepskipset = apistepskipold = false;
+		ApiLoadSettings();
+		ApiApply();
 //		core.ActivateMouse(true);
 	}
 	else
@@ -660,7 +678,12 @@ LRESULT WinUI::WinProc(HWND hwnd, UINT umsg, WPARAM wp, LPARAM lp)
 	PROC_MSG(WM_M88_CHANGEVOLUME,	M88ChangeVolume);
 	PROC_MSG(WM_M88_CLIPCURSOR,		M88ClipCursor);
 	PROC_MSG(WM_M88_TAPERECORD,		M88TapeNotify);
+	case WM_M88_TAPEEDIT:			// テープの窓の一覧の右クリック (M88gn)
+		TapeEdit(int(wp), int(lp));
+		ret = 0;
+		break;
 	PROC_MSG(WM_M88_DEBUGBREAK,		M88DebugBreak);
+	PROC_MSG(WM_M88_API,			M88Api);
 	PROC_MSG(WM_M88_STATUSMENU,		M88StatusMenu);
 	case WM_CTLCOLORSTATIC:
 		// 知らせの色 (黄色の地に黒い字)
@@ -823,6 +846,10 @@ LRESULT WinUI::WmCommand(HWND hwnd, WPARAM wparam, LPARAM lparam)
 
 	case IDM_RESET:
 		Reset();
+		break;
+
+	case IDM_POWERCYCLE:		// 電源の入れ直し (M88gn)
+		PowerCycle(true);
 		break;
 
 	case IDM_CPU_BURST:
@@ -1072,6 +1099,39 @@ LRESULT WinUI::WmCommand(HWND hwnd, WPARAM wparam, LPARAM lparam)
 		SetCrtFilter();
 		break;
 
+	case IDM_MONITOR_15K:
+	case IDM_MONITOR_15K_NOEVEN:
+	case IDM_MONITOR_24K:
+	case IDM_MONITOR_24K_EVEN:
+		// モニター (15kHz / 24kHz) と偶数ラインの表示 (M88gn。前は Configure の画面のページ)
+		config.flags &= ~(Config::fv15k | Config::fullline);
+		if (wid == IDM_MONITOR_15K || wid == IDM_MONITOR_15K_NOEVEN)
+			config.flags |= Config::fv15k;
+		if (wid == IDM_MONITOR_15K || wid == IDM_MONITOR_24K_EVEN)
+			config.flags |= Config::fullline;
+		ApplyConfig();
+		break;
+
+	case IDM_SCREENCFG:
+		// 画面の設定の窓 (サンプルの画面で確かめてから OK で反映)
+		if (draw.CanCrtFilter())
+		{
+			Config c = config;
+			SetGUIFlag(true);
+			bool ok = ShowScreenSettings(hinst, hwnd, c);
+			SetGUIFlag(false);
+			if (ok)
+			{
+				bool mon = ((c.flags ^ config.flags) & (Config::fv15k | Config::fullline)) != 0;
+				config = c;
+				if (mon)
+					ApplyConfig();
+				else
+					SetCrtFilter();
+			}
+		}
+		break;
+
 	case IDM_PLASMALV_0:
 	case IDM_PLASMALV_1:
 	case IDM_PLASMALV_2:
@@ -1138,6 +1198,14 @@ LRESULT WinUI::WmCommand(HWND hwnd, WPARAM wparam, LPARAM lparam)
 
 	case IDM_SOFTKBD:
 		softkbd.Show(!softkbd.IsShown());
+		break;
+
+	case IDM_APISERVER:			// API の設定と状態 (M88gn)
+		ApiSettingsDialog();
+		break;
+
+	case IDM_RECORDWIN:			// 録音・録画の窓 (M88gn)
+		recwin.Show(!recwin.IsShown());
 		break;
 
 	case IDM_TAPEWIN:
@@ -1295,6 +1363,16 @@ LRESULT WinUI::WmCommand(HWND hwnd, WPARAM wparam, LPARAM lparam)
 		ChangeTapeImage();
 		break;
 
+	case IDM_TAPE_SAVE:				// テープの編集 (M88gn)
+		TapeEdit(tapeedit_save, 0);
+		break;
+	case IDM_TAPE_SAVEAS:
+		TapeEdit(tapeedit_saveas, 0);
+		break;
+	case IDM_TAPE_UNDO:
+		TapeEdit(tapeedit_undo, 0);
+		break;
+
 	case IDM_TAPE_REWIND:
 		core.Lock();
 		tapemgr->Rewind();
@@ -1441,7 +1519,10 @@ LRESULT WinUI::WmCommand(HWND hwnd, WPARAM wparam, LPARAM lparam)
 
 	case IDM_DBG_PLAY:
 		if (core.IsStopped())
+		{
 			core.Pause(false);				// 止まっている: 実行に戻す
+			ApiEvent("run", "");			// API のイベント (M88gn)
+		}
 		else if (core.IsStepping())
 			core.CancelStep();				// 戻ってこないステップオーバーを打ち切って、そのまま走らせる
 		statusdisplay.SetStopped(false);
@@ -1582,6 +1663,12 @@ LRESULT WinUI::WmCreate(HWND hwnd, WPARAM wparam, LPARAM lparam)
 //
 LRESULT WinUI::WmDestroy(HWND hwnd, WPARAM wparam, LPARAM lparam)
 {
+	apiserver.Stop();			// API (M88gn): 待ち受けをやめ、アップロードで入れたイメージ (一時ファイル) を片付ける
+	for (int dr = 0; dr < 2; dr++)
+		if (apidisk[dr].upload)
+			ApiEjectDisk(dr);
+	if (apitape.upload)
+		ApiEjectTape();
 	SaveWindowPosition();
 	statusdisplay.DisableOverlay();
 	// 全画面でメニューバーを隠していると、窓と一緒には消えないので消す
@@ -1607,6 +1694,8 @@ LRESULT WinUI::WmClose(HWND hwnd, WPARAM wparam, LPARAM lparam)
 		if (res != IDOK)
 			return 0;
 	}
+	if (!ConfirmTapeSave())			// テープの編集を保存するか (M88gn)
+		return 0;
 	
 	if (core.IsStopped())
 		core.Pause(false);			// デバッガで止めていたら動かしてから終わる
@@ -1665,6 +1754,7 @@ LRESULT WinUI::WmTimer(HWND hwnd, WPARAM wparam, LPARAM lparam)
 	{
 		dock.Tick();
 		UpdateDockButtons();	// ドックモード (M88gn)
+		UpdateRecordOverlay();	// 録っている間の知らせ (M88gn)
 		return 0;
 	}
 	if (wparam == timerid)
@@ -1772,6 +1862,18 @@ LRESULT WinUI::WmInitMenu(HWND hwnd, WPARAM wp, LPARAM lp)
 		CheckMenuItem(hmenu, IDM_ROTATE_0 + r, (config.screenrotate == r) ? MF_CHECKED : MF_UNCHECKED);
 		EnableMenuItem(hmenu, IDM_ROTATE_0 + r, draw.CanCrtFilter() ? MF_ENABLED : MF_GRAYED);
 	}
+	// モニター (Screen → Monitor)。N80 モードはいつも 15kHz なので 24kHz は灰色
+	{
+		bool k15 = (config.flags & Config::fv15k) != 0, full = (config.flags & Config::fullline) != 0;
+		CheckMenuItem(hmenu, IDM_MONITOR_15K, (k15 && full) ? MF_CHECKED : MF_UNCHECKED);
+		CheckMenuItem(hmenu, IDM_MONITOR_15K_NOEVEN, (k15 && !full) ? MF_CHECKED : MF_UNCHECKED);
+		CheckMenuItem(hmenu, IDM_MONITOR_24K, (!k15 && !full) ? MF_CHECKED : MF_UNCHECKED);
+		CheckMenuItem(hmenu, IDM_MONITOR_24K_EVEN, (!k15 && full) ? MF_CHECKED : MF_UNCHECKED);
+		UINT en24 = (config.basicmode & 2) ? MF_GRAYED : MF_ENABLED;
+		EnableMenuItem(hmenu, IDM_MONITOR_24K, en24);
+		EnableMenuItem(hmenu, IDM_MONITOR_24K_EVEN, en24);
+		EnableMenuItem(hmenu, IDM_SCREENCFG, draw.CanCrtFilter() ? MF_ENABLED : MF_GRAYED);
+	}
 	// 表示の型 (Screen → Display) は Direct3D 11 で描くときだけ選べる。CRT のフィルターの項目はブラウン管 (Analogue RGB CRT・
 	// Digital RGB・白黒の管) のときだけ (Mask・Mask pitch はカラーの管だけ)、Glow は Plasma でも (ハレーションに使う)、
 	// Plasma levels は Plasma のときだけ。ほかは灰色にする (値は残す)
@@ -1872,7 +1974,10 @@ LRESULT WinUI::WmInitMenu(HWND hwnd, WPARAM wp, LPARAM lp)
 	EnableMenuItem(hmenu, IDM_TAPE_NEXT, tapemgr->CanCue() ? MF_ENABLED : MF_GRAYED);
 	EnableMenuItem(hmenu, IDM_TAPE_PREV, tapemgr->CanCue() ? MF_ENABLED : MF_GRAYED);
 	CheckMenuItem(hmenu, IDM_TAPE_RECORD, tapemgr->IsRecord() ? MF_CHECKED : MF_UNCHECKED);
-	EnableMenuItem(hmenu, IDM_TAPE_RECORD, (tapemgr->IsOpen() && !tapemgr->IsWriteProtected()) ? MF_ENABLED : MF_GRAYED);
+	EnableMenuItem(hmenu, IDM_TAPE_RECORD, (tapemgr->IsOpen() && !tapemgr->IsWriteProtected() && !tapemgr->IsModified()) ? MF_ENABLED : MF_GRAYED);
+	EnableMenuItem(hmenu, IDM_TAPE_SAVE, tapemgr->IsModified() ? MF_ENABLED : MF_GRAYED);		// テープの編集 (M88gn)
+	EnableMenuItem(hmenu, IDM_TAPE_SAVEAS, (tapemgr->IsOpen() && !tapemgr->IsWave()) ? MF_ENABLED : MF_GRAYED);
+	EnableMenuItem(hmenu, IDM_TAPE_UNDO, tapemgr->CanUndo() ? MF_ENABLED : MF_GRAYED);
 	for (int v = 0; v <= 4; v++)
 		CheckMenuItem(hmenu, IDM_TAPEVOL_0 + v, (config.tapevolume == v * 25) ? MF_CHECKED : MF_UNCHECKED);
 	for (int v = 0; v <= 4; v++)
@@ -1890,6 +1995,7 @@ LRESULT WinUI::WmInitMenu(HWND hwnd, WPARAM wp, LPARAM lp)
 	CheckMenuItem(hmenu, IDM_SOFTKBD, softkbd.IsShown() ? MF_CHECKED : MF_UNCHECKED);
 	CheckMenuRadioItem(hmenu, IDM_THEME_SYSTEM, IDM_THEME_BEIGE, IDM_THEME_SYSTEM + Theme::Get(), MF_BYCOMMAND);
 	CheckMenuItem(hmenu, IDM_TAPEWIN, tapewin.IsShown() ? MF_CHECKED : MF_UNCHECKED);
+	CheckMenuItem(hmenu, IDM_RECORDWIN, recwin.IsShown() ? MF_CHECKED : MF_UNCHECKED);
 	EnableMenuItem(hmenu, IDM_STATUSBAR, MF_ENABLED);		// 全画面でも切り替えられる (メニューバーの右の端か、画面の右下に出す。M88gn)
 	CheckMenuItem(hmenu, IDM_FDC_STATUS, (config.flags & Config::showfdcstatus) ? MF_CHECKED : MF_UNCHECKED);
 	CheckMenuItem(hmenu, IDM_SOUNDMON, opnmon.IsOpen() ? MF_CHECKED : MF_UNCHECKED);
@@ -2028,25 +2134,9 @@ void WinUI::SetCrtFilter()
 		else
 			ResizeWindow(640, 400);
 	}
-	int disp = Limit(config.screendisplay, int(Config::disp_max), 0);
-	// ブラウン管の周辺減光 (bit14-13) と周辺のぼけ (bit16-15)
-	int edge = (Limit(config.crtvignette, 3, 0) << 13) | (Limit(config.crtcornerblur, 3, 0) << 15);
-	if (disp == Config::disp_direct)
-		draw.SetCrtFilter(0, 0, config.crtsharp, config.crtbright, 0, config.crtpitch, 0);	// 走査線・マスク・ぼけが無ければ、フィルター無し (最近傍)
-	else if (disp == Config::disp_plasma)
-		draw.SetCrtFilter(0, 0, config.crtsharp, config.crtbright, config.crtglow, config.crtpitch,
-			0x20 | (Limit(config.plasmalevels, 3, 0) << 6) | (config.plasmabg ? 0x1000 : 0));
-			// 0x20: プラズマディスプレイ (ぼけはハレーション)、bit7-6: 階調 (2・4・8・16)、bit12: 黒も弱く光らせる
-	else if (disp == Config::disp_green || disp == Config::disp_white || disp == Config::disp_amber)
-	{
-		int phos = disp == Config::disp_green ? 1 : disp == Config::disp_white ? 2 : 3;
-		draw.SetCrtFilter(config.crtscan, 0, config.crtsharp, config.crtbright, config.crtglow, config.crtpitch,
-			config.crtbreath | (config.crtbreathexp ? 0x10 : 0) | (phos << 8) | edge);	// bit11-8: 白黒の管の蛍光体 (1: 緑 2: 白 3: 琥珀)。マスクは無い
-	}
-	else
-		draw.SetCrtFilter(config.crtscan, config.crtmask, config.crtsharp, config.crtbright, config.crtglow, config.crtpitch,
-			config.crtbreath | (config.crtbreathexp ? 0x10 : 0) | (disp == Config::disp_digital ? 0x400 : 0) | edge);
-			// 0x10: 明るいと膨らむ、bit11-8 = 4: デジタル RGB (R・G・B をそれぞれ点く・消えるの 2 値に)
+	int a[7];
+	MakeCrtFilterArgs(config, a);		// 決め方は screencfg.cpp (画面の設定の窓のサンプルと共通)
+	draw.SetCrtFilter(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2114,11 +2204,34 @@ void WinUI::Reset()
 		if (res != IDOK)
 			return;
 	}
+	ApiKeysClear();			// API で押したままのキーはリセットで離す (M88gn)
 	keyif.ApplyConfig(&config);
 	core.ApplyConfig(&config);
 	core.Reset();
+	ApiOnReset(false);
 }
 
+
+// ---------------------------------------------------------------------------
+//	電源の入れ直し (M88gn): メモリ (メイン RAM・GVRAM・テキスト VRAM・拡張 RAM・サブシステムの RAM) を
+//	起動時の値にしてからリセットする。ふつうのリセット (Reset) はメモリを残す (実機のリセットスイッチと同じ)
+//
+void WinUI::PowerCycle(bool ask)
+{
+	if (ask && (config.flags & Config::askbeforereset))
+	{
+		SetGUIFlag(true);
+		int res = MessageBox(hwnd, "電源を入れ直しますか？ (メモリの中身は消えます)", "M88", MB_ICONQUESTION | MB_OKCANCEL | MB_DEFBUTTON2);
+		SetGUIFlag(false);
+		if (res != IDOK)
+			return;
+	}
+	ApiKeysClear();
+	keyif.ApplyConfig(&config);
+	core.ApplyConfig(&config);
+	core.PowerCycle();
+	ApiOnReset(true);
+}
 
 // ---------------------------------------------------------------------------
 //	ChangeDiskImage
@@ -2291,6 +2404,12 @@ bool WinUI::OpenDiskImage
 		SetDebugKey(dinfo.filename[0] ? dinfo.filename : tapefile);
 
 	CreateDiskMenu(drive);
+	// API のイベント (M88gn)
+	{
+		char ex[32];
+		wsprintf(ex, ",\"drive\":%d", drive);
+		ApiEvent(dinfo.filename[0] ? "drive_mount" : "drive_eject", ex);
+	}
 	return true;
 }
 
@@ -2341,6 +2460,7 @@ void WinUI::SyncDebugSettings(const char* oldkey, const char* newkey)
 			statusdisplay.Show(90, 6000, "デバッグ設定のラベル %d 個の名前を変えました (名前の重複・使えない字).", renamed);
 	}
 	core.Unlock();
+	ApiEvent("breakpoints_replaced", "");	// API (M88gn): ブレークポイントの一覧が入れ替わった (ID も変わる)
 }
 
 // ---------------------------------------------------------------------------
@@ -2454,6 +2574,8 @@ bool WinUI::CreateDiskMenu(uint drive)
 //
 void WinUI::ChangeTapeImage()
 {
+	if (!ConfirmTapeSave())		// 編集を保存するか (M88gn)
+		return;
 	HANDLE hthread = GetCurrentThread();
 	int prev = GetThreadPriority(hthread);
 	SetThreadPriority(hthread, THREAD_PRIORITY_ABOVE_NORMAL);
@@ -2602,6 +2724,8 @@ void WinUI::NewDiskImage(int drive)
 //
 void WinUI::NewTapeImage()
 {
+	if (!ConfirmTapeSave())		// 編集を保存するか (M88gn)
+		return;
 	HANDLE hthread = GetCurrentThread();
 	int prev = GetThreadPriority(hthread);
 	SetThreadPriority(hthread, THREAD_PRIORITY_ABOVE_NORMAL);
@@ -2636,32 +2760,17 @@ void WinUI::NewTapeImage()
 
 void WinUI::OpenTapeImage(const char* filename, bool readonly)
 {
-	char buf[MAX_PATH+32];
-	MENUITEMINFO mii;
-	memset(&mii, 0, sizeof(mii));
-	mii.cbSize = WINVAR(MIISIZE);
-	mii.fMask = MIIM_TYPE;
-	mii.fType = MFT_STRING;
-		
 	core.Lock();
 	bool r = *filename && tapemgr->Open(filename, readonly);
-	bool wp = tapemgr->IsWriteProtected();
 	core.Unlock();
 
 	// デバッガの設定: テープを開いたらそのテープ、閉じたら (開けなかったら) ドライブ 1 のディスクに切り替える
 	strncpy_s(tapefile, sizeof(tapefile), r ? filename : "", _TRUNCATE);
 	SetDebugKey(r ? filename : diskinfo[0].filename);
 	if (r)
-	{
 		GetFileNameTitle(tapetitle, sizeof(tapetitle), filename);
-		wsprintf(buf, wp ? "&Tape - %s (read only)..." : "&Tape - %s...", tapetitle);	// ディスクの Drive 1 - 名前 と同じ形 (M88gn)
-		mii.dwTypeData = buf;
-	}
-	else
-	{
-		mii.dwTypeData = "&Open...";
-	}
-	SetMenuItemInfo(hmenumain, IDM_TAPE, false, &mii);
+	UpdateTapeMenuText();		// 名前・変更の印 (M88gn)
+	ApiEvent(r ? "tape_mount" : "tape_eject", "");		// API のイベント (M88gn)
 }
 
 // ---------------------------------------------------------------------------
@@ -2729,6 +2838,7 @@ void WinUI::ShowPauseStatus()
 	}
 	statusdisplay.Show(20, 0, "PAUSED  %s  PC:%.4x/%.4x  %s", why, core.GetCPU1()->GetPC(), core.GetCPU2()->GetPC(), laptext);
 	statusdisplay.Update();
+	ApiOnStop();			// API (M88gn): 止まったときの情報とイベント
 }
 
 // ---------------------------------------------------------------------------
@@ -3349,7 +3459,8 @@ LRESULT WinUI::WmDropFiles(HWND hwnd, WPARAM wparam, LPARAM lparam)
 		if (diskinfo[0].filename[0])
 		  Reset();
 	} else if (strcmpi(ext, ".t88") == 0 || strcmpi(ext, ".cmt") == 0 || strcmpi(ext, ".raw") == 0) {
-		OpenTapeImage(path);
+		if (ConfirmTapeSave())		// 編集を保存するか (M88gn)
+			OpenTapeImage(path);
 	} else {
 		statusdisplay.Show(50, 3000, "非対応のファイルです.");
 	}

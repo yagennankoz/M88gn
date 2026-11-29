@@ -69,6 +69,7 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Burst mode",                 IDM_CPU_BURST
         MENUITEM "&Reset\tF12",                 IDM_RESET
+        MENUITEM "&Power cycle (hard reset)",   IDM_POWERCYCLE
         MENUITEM SEPARATOR
         MENUITEM "E&xit",                       IDM_EXIT
     END
@@ -98,6 +99,9 @@ BEGIN
     BEGIN
         MENUITEM "&Open...",                    IDM_TAPE
         MENUITEM "N&ew...",                     IDM_TAPE_NEW
+        MENUITEM "S&ave",                       IDM_TAPE_SAVE
+        MENUITEM "Save &As...",                 IDM_TAPE_SAVEAS
+        MENUITEM "&Undo edit",                  IDM_TAPE_UNDO
         MENUITEM "Re&wind",                     IDM_TAPE_REWIND
         MENUITEM "&Previous gap",               IDM_TAPE_PREV
         MENUITEM "&Next gap",                   IDM_TAPE_NEXT
@@ -146,7 +150,16 @@ BEGIN
             MENUITEM "&180°",                       IDM_ROTATE_180
             MENUITEM "&270° (clockwise)",           IDM_ROTATE_270
         END
+        POPUP "M&onitor"
+        BEGIN
+            MENUITEM "&15kHz - draw even lines (default)", IDM_MONITOR_15K
+            MENUITEM "15kHz - &don't draw even lines", IDM_MONITOR_15K_NOEVEN
+            MENUITEM SEPARATOR
+            MENUITEM "&24kHz - don't draw even lines (default)", IDM_MONITOR_24K
+            MENUITEM "24kHz - draw &even lines",   IDM_MONITOR_24K_EVEN
+        END
         MENUITEM SEPARATOR
+        MENUITEM "Screen se&ttings...",         IDM_SCREENCFG
         POPUP "&Display"
         BEGIN
             MENUITEM "&Direct (no filter)",         IDM_CRTDIRECT
@@ -238,19 +251,8 @@ BEGIN
         MENUITEM "S&how Status",                IDM_STATUSBAR
         MENUITEM "Software &keyboard",          IDM_SOFTKBD
         MENUITEM "&Capture...\tAlt+F2",         IDM_CAPTURE
-        MENUITEM "&Record Sound",               IDM_RECORDPCM
-        POPUP "Record &Video"
-        BEGIN
-            MENUITEM "&Record...",              IDM_VIDEO_RECORD
-            MENUITEM SEPARATOR
-            MENUITEM "With screen &filter",     IDM_VIDEO_FILTERED
-            MENUITEM "&Without filter (x2)",    IDM_VIDEO_RAW
-            MENUITEM SEPARATOR
-            MENUITEM "&60 fps",                 IDM_VIDEO_FPS60
-            MENUITEM "&30 fps",                 IDM_VIDEO_FPS30
-            MENUITEM "&20 fps",                 IDM_VIDEO_FPS20
-            MENUITEM "1&5 fps",                 IDM_VIDEO_FPS15
-        END
+        MENUITEM "&Record...",                  IDM_RECORDWIN
+        MENUITEM "&API server...",              IDM_APISERVER
         POPUP "&Theme"
         BEGIN
             MENUITEM "&Windows default",        IDM_THEME_SYSTEM
@@ -323,6 +325,9 @@ BEGIN
         MENUITEM "&Save...",                    IDM_MEM_SAVEIMAGE
         MENUITEM "Save &Range...",              IDM_MEM_SAVERANGE
         MENUITEM "&Load Range...",              IDM_MEM_LOADRANGE
+        MENUITEM SEPARATOR
+        MENUITEM "Save Range to &Tape (Machine Code)...", IDM_MEM_TOTAPE_MC
+        MENUITEM "Save &BASIC Program to Tape...", IDM_MEM_TOTAPE_BASIC
         MENUITEM "&Clear",                      IDM_MEM_STATCLEAR
         MENUITEM SEPARATOR
         MENUITEM "&Read",                       IDM_MEM_READ
@@ -357,6 +362,13 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "N80SR (&6000)",               IDM_MEM_6_N80SR
         MENUITEM "N80SR (&8000)",               IDM_MEM_6_N80SR1
+    END
+    POPUP "&8000"
+    BEGIN
+        MENUITEM "&RAM",                        IDM_MEM_8_RAM
+        MENUITEM "GVRAM&0 (N80)",               IDM_MEM_8_GV0
+        MENUITEM "GVRAM&1 (N80SR)",             IDM_MEM_8_GV1
+        MENUITEM "GVRAM&2 (N80SR)",             IDM_MEM_8_GV2
     END
     POPUP "&c000"
     BEGIN
@@ -430,6 +442,13 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "N80SR (&6000)",               IDM_MEM_6_N80SR
         MENUITEM "N80SR (&8000)",               IDM_MEM_6_N80SR1
+    END
+    POPUP "&8000"
+    BEGIN
+        MENUITEM "&RAM",                        IDM_MEM_8_RAM
+        MENUITEM "GVRAM&0 (N80)",               IDM_MEM_8_GV0
+        MENUITEM "GVRAM&1 (N80SR)",             IDM_MEM_8_GV1
+        MENUITEM "GVRAM&2 (N80SR)",             IDM_MEM_8_GV2
     END
     POPUP "&c000"
     BEGIN
@@ -613,6 +632,9 @@ END
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
 IDI_ICON_M88            ICON                    "M88.ico"
+
+// API の決まり (OpenAPI)。GET /v1/openapi.yaml で返す (M88gn)
+IDR_API_YAML            RCDATA                  "..\\..\\docs\\api.yaml"
 
 /////////////////////////////////////////////////////////////////////////////
 //
@@ -798,14 +820,8 @@ BEGIN
     CONTROL         "1:3(20Hz)",IDC_SCREEN_REFRESH_3,"Button",BS_AUTORADIOBUTTON,100,15,41,10
     CONTROL         "1:4(15Hz)",IDC_SCREEN_REFRESH_4,"Button",BS_AUTORADIOBUTTON,145,15,42,10
     CONTROL         "PCG を使用(&P)",IDC_SCREEN_ENABLEPCG,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,35,165,10
-    CONTROL         "15KHz モニターモード(&1)",IDC_SCREEN_FV15K,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,45,165,10
-    CONTROL         "ディジタルパレットモード(&D)",IDC_SCREEN_DIGITALPAL,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,55,165,10
-    CONTROL         "全画面時 640x480 にする(切り替え時有効)(&V)",IDC_SCREEN_FORCE480,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,65,170,10
-    CONTROL         "描画の優先度を下げる(&L)",IDC_SCREEN_LOWPRIORITY,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,75,97,10
-    CONTROL         "偶数ラインを表示する(&F)",IDC_SCREEN_FULLLINE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,85,93,10
-    CONTROL         "全画面モードで VSync に同期(&S)",IDC_SCREEN_VSYNC,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,95,122,10
-    CONTROL         "ウィンドウモードでサイズを2倍にする(&W)",IDC_SCREEN_STRETCHX2,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,105,165,10
+    CONTROL         "ディジタルパレットモード(&D)",IDC_SCREEN_DIGITALPAL,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,45,165,10
+    CONTROL         "描画の優先度を下げる(&L)",IDC_SCREEN_LOWPRIORITY,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,55,97,10
 END
 
 IDD_CONFIG_FUNCTION DIALOGEX 0, 0, 210, 147
@@ -962,7 +978,6 @@ BEGIN
     GROUPBOX        "キーボード",IDC_STATIC,5,5,110,46,WS_TABSTOP
     CONTROL         "日本語 106 キーボード(&J)",IDC_ENV_KEY106,"Button",BS_AUTORADIOBUTTON | WS_GROUP,10,15,100,10
     CONTROL         "PC-9801 キーボード(&9)",IDC_ENV_KEY98,"Button",BS_AUTORADIOBUTTON,10,26,99,10
-    CONTROL         "ファイルダイアログの位置バーを表示する(&P)",IDC_ENV_PLACESBAR,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,56,155,10
     CONTROL         "英語 101 キーボード(&E)",IDC_ENV_KEY101,"Button",BS_AUTORADIOBUTTON,10,37,99,10
 END
 
@@ -1002,7 +1017,7 @@ STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Go to Address"
 FONT 10, "ＭＳ Ｐゴシック", 0, 0, 0x0
 BEGIN
-    LTEXT           "Address / label:",IDC_STATIC,8,14,65,10
+    LTEXT           "Address / <label>:",IDC_STATIC,8,14,65,10
     EDITTEXT        IDC_ADDR_GOTO_EDIT,76,12,66,14,ES_AUTOHSCROLL
     DEFPUSHBUTTON   "Ok",IDOK,8,34,60,16
     PUSHBUTTON      "Cancel",IDCANCEL,80,34,60,16
@@ -1051,12 +1066,12 @@ FONT 9, "ＭＳ Ｐゴシック"
 BEGIN
 END
 
-IDD_BP_EDIT DIALOGEX 100, 100, 140, 172
+IDD_BP_EDIT DIALOGEX 100, 100, 140, 188
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Set Breakpoint"
 FONT 9, "ＭＳ Ｐゴシック", 0, 0, 0x0
 BEGIN
-    LTEXT           "Addr / label:",IDC_STATIC,5,10,55,8
+    LTEXT           "Addr/<label>:",IDC_STATIC,5,10,55,8
     EDITTEXT        IDC_BP_ADDR,62,8,33,12,ES_AUTOHSCROLL
     CONTROL         "Sub CPU",IDC_BP_SUBCPU,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,5,26,60,10
     DEFPUSHBUTTON   "Ok",IDOK,98,6,35,12
@@ -1064,17 +1079,19 @@ BEGIN
     CONTROL         "Execute",IDC_BP_EXEC,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,5,42,60,10
     CONTROL         "Read",IDC_BP_READ,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,5,56,45,10
     CONTROL         "Write",IDC_BP_WRITE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,50,56,45,10
-    LTEXT           "Length (hex):",IDC_STATIC,5,72,55,8
-    EDITTEXT        IDC_BP_LEN,62,70,33,12,ES_RIGHT | ES_AUTOHSCROLL
-    CONTROL         "Enabled",IDC_BP_ENABLED,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,5,88,60,10
-    LTEXT           "Comment:",IDC_STATIC,5,104,55,8
-    EDITTEXT        IDC_BP_COMMENT,5,114,128,12,ES_AUTOHSCROLL
-    LTEXT           "Condition:",IDC_STATIC,5,132,40,8
-    PUSHBUTTON      "?",IDC_BP_CONDHELP,118,129,15,12
-    EDITTEXT        IDC_BP_COND,5,142,128,12,ES_AUTOHSCROLL
-    LTEXT           "Hit count:",IDC_STATIC,5,158,40,8
-    EDITTEXT        IDC_BP_HITCOUNT,47,156,25,12,ES_RIGHT | ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT           "(0 = every time)",IDC_STATIC,76,158,60,8
+    LTEXT           "Bank:",IDC_STATIC,5,72,30,8
+    COMBOBOX        IDC_BP_BANK,35,70,98,160,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Length (hex):",IDC_STATIC,5,88,55,8
+    EDITTEXT        IDC_BP_LEN,62,86,33,12,ES_RIGHT | ES_AUTOHSCROLL
+    CONTROL         "Enabled",IDC_BP_ENABLED,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,5,104,60,10
+    LTEXT           "Comment:",IDC_STATIC,5,120,55,8
+    EDITTEXT        IDC_BP_COMMENT,5,130,128,12,ES_AUTOHSCROLL
+    LTEXT           "Condition:",IDC_STATIC,5,148,40,8
+    PUSHBUTTON      "?",IDC_BP_CONDHELP,118,145,15,12
+    EDITTEXT        IDC_BP_COND,5,158,128,12,ES_AUTOHSCROLL
+    LTEXT           "Hit count:",IDC_STATIC,5,174,40,8
+    EDITTEXT        IDC_BP_HITCOUNT,47,172,25,12,ES_RIGHT | ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "(0 = every time)",IDC_STATIC,76,174,60,8
 END
 
 IDD_LABEL_EDIT DIALOGEX 100, 100, 190, 84
@@ -1094,15 +1111,136 @@ BEGIN
     PUSHBUTTON      "Cancel",IDCANCEL,141,67,42,13
 END
 
-IDD_REG_EDIT DIALOGEX 100, 100, 117, 39
+IDD_API_SETTINGS DIALOGEX 0, 0, 250, 168
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "API server"
+FONT 9, "MS Shell Dlg", 0, 0, 0x0
+BEGIN
+    CONTROL         "&Enable the API server (listens on 127.0.0.1 only)",IDC_API_ENABLE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,8,234,10
+    LTEXT           "&Port:",IDC_STATIC,8,26,50,8
+    EDITTEXT        IDC_API_PORT,62,24,40,12,ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "(default 18801)",IDC_STATIC,108,26,80,8
+    LTEXT           "&Token:",IDC_STATIC,8,44,50,8
+    EDITTEXT        IDC_API_TOKEN,62,42,130,12,ES_PASSWORD | ES_AUTOHSCROLL
+    CONTROL         "&Show",IDC_API_SHOWTOKEN,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,198,43,44,10
+    LTEXT           "Optional. If set, every request must send it in the X-Api-Token header.",IDC_STATIC,62,57,180,16
+    LTEXT           "URL:",IDC_STATIC,8,80,50,8
+    EDITTEXT        IDC_API_URL,62,78,180,12,ES_READONLY | ES_AUTOHSCROLL
+    GROUPBOX        "Status",IDC_STATIC,8,96,234,46
+    LTEXT           "",IDC_API_STATUS,14,107,222,32
+    DEFPUSHBUTTON   "OK",IDOK,82,148,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,137,148,50,14
+    PUSHBUTTON      "&Apply",IDC_API_APPLY,192,148,50,14
+END
+
+IDD_SCREENCFG DIALOGEX 0, 0, 520, 290
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN
+CAPTION "Screen settings"
+FONT 9, "ＭＳ Ｐゴシック", 0, 0, 0x0
+BEGIN
+    CONTROL         "",IDC_SCFG_PREVIEW,"M88gn ScreenPreview",WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,5,5,365,255
+    LTEXT           "&Monitor:",IDC_STATIC,377,5,100,8
+    COMBOBOX        IDC_SCFG_MONITOR,377,15,138,120,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "&Display:",IDC_STATIC,377,32,100,8
+    COMBOBOX        IDC_SCFG_DISPLAY,377,42,138,120,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Scan&lines:",IDC_SCFG_SCAN_L,377,62,50,8
+    COMBOBOX        IDC_SCFG_SCAN,430,60,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "M&ask:",IDC_SCFG_MASK_L,377,77,50,8
+    COMBOBOX        IDC_SCFG_MASK,430,75,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Mask &pitch:",IDC_SCFG_PITCH_L,377,92,50,8
+    COMBOBOX        IDC_SCFG_PITCH,430,90,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "S&harpness:",IDC_SCFG_SHARP_L,377,107,50,8
+    COMBOBOX        IDC_SCFG_SHARP,430,105,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "&Brightness:",IDC_SCFG_BRIGHT_L,377,122,50,8
+    COMBOBOX        IDC_SCFG_BRIGHT,430,120,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "&Glow:",IDC_SCFG_GLOW_L,377,137,50,8
+    COMBOBOX        IDC_SCFG_GLOW,430,135,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "B&reathing:",IDC_SCFG_BREATH_L,377,152,50,8
+    COMBOBOX        IDC_SCFG_BREATH,430,150,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "&Expand when bright (mid = normal)",IDC_SCFG_EXPAND,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,385,165,130,10
+    LTEXT           "&Vignette:",IDC_SCFG_VIGNETTE_L,377,182,50,8
+    COMBOBOX        IDC_SCFG_VIGNETTE,430,180,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "&Corner blur:",IDC_SCFG_CBLUR_L,377,197,50,8
+    COMBOBOX        IDC_SCFG_CBLUR,430,195,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Pl&asma levels:",IDC_SCFG_PLASMALV_L,377,212,52,8
+    COMBOBOX        IDC_SCFG_PLASMALV,430,210,85,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "Dim lit bac&kground",IDC_SCFG_PLASMABG,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,385,225,130,10
+    LTEXT           "&Sample:",IDC_STATIC,5,270,30,8
+    COMBOBOX        IDC_SCFG_SAMPLE,37,268,130,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "OK",IDOK,410,270,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,465,270,50,14
+END
+
+IDD_RECORD_SETTINGS DIALOGEX 80, 60, 260, 118
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Record Settings"
+FONT 9, "ＭＳ Ｐゴシック", 0, 0, 0x0
+BEGIN
+    LTEXT           "Folder:",IDC_STATIC,7,9,40,8
+    EDITTEXT        IDC_REC_FOLDER,50,7,155,12,ES_AUTOHSCROLL
+    PUSHBUTTON      "Browse...",IDC_REC_BROWSE,208,6,45,14
+    LTEXT           "File name prefix:",IDC_STATIC,7,27,60,8
+    EDITTEXT        IDC_REC_PREFIX,70,25,80,12,ES_AUTOHSCROLL
+    LTEXT           "+ date and time (e.g. M88_20261126_101530.wav)",IDC_STATIC,7,41,246,8
+    GROUPBOX        "Video",IDC_STATIC,7,55,246,38
+    CONTROL         "With screen filter",IDC_REC_FILTERED,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,14,66,90,10
+    CONTROL         "Without filter (x2)",IDC_REC_RAW,"Button",BS_AUTORADIOBUTTON,14,78,90,10
+    LTEXT           "Frame rate:",IDC_STATIC,130,67,40,8
+    COMBOBOX        IDC_REC_FPS,172,65,60,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP
+    DEFPUSHBUTTON   "OK",IDOK,156,99,46,13
+    PUSHBUTTON      "Cancel",IDCANCEL,207,99,46,13
+END
+
+IDD_TAPE_LOADER DIALOGEX 80, 60, 300, 222
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Insert Loader"
+FONT 9, "ＭＳ Ｐゴシック", 0, 0, 0x0
+BEGIN
+    LTEXT           "BASIC:",IDC_STATIC,7,9,24,8
+    COMBOBOX        IDC_LDR_TARGET,32,7,70,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Loader speed:",IDC_STATIC,112,9,48,8
+    COMBOBOX        IDC_LDR_BAUD,162,7,60,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Steps (keys typed after the loader is read; drag to reorder):",IDC_STATIC,7,26,200,8
+    LISTBOX         IDC_LDR_LIST,7,37,196,96,LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "Load BASIC",IDC_LDR_ADDBASIC,210,37,83,13
+    LTEXT           "Name:",IDC_STATIC,210,54,22,8
+    EDITTEXT        IDC_LDR_NAME,234,52,59,12,ES_AUTOHSCROLL
+    COMBOBOX        IDC_LDR_STEPBAUD,210,66,83,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "Load Machine Code",IDC_LDR_ADDMC,210,82,83,13
+    PUSHBUTTON      "Run BASIC",IDC_LDR_ADDRUN,210,96,83,13
+    PUSHBUTTON      "Execute at:",IDC_LDR_ADDEXEC,210,110,50,13
+    EDITTEXT        IDC_LDR_ADDR,262,110,31,13,ES_AUTOHSCROLL
+    PUSHBUTTON      "Remove",IDC_LDR_REMOVE,210,127,40,13
+    PUSHBUTTON      "Up",IDC_LDR_UP,253,127,19,13
+    PUSHBUTTON      "Down",IDC_LDR_DOWN,274,127,19,13
+    PUSHBUTTON      "Auto (from the files after this position)",IDC_LDR_AUTO,7,137,196,13
+    LTEXT           "Keys:",IDC_STATIC,7,156,30,8
+    EDITTEXT        IDC_LDR_PREVIEW,7,166,286,22,ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+    LTEXT           "",IDC_LDR_INFO,7,191,286,10
+    DEFPUSHBUTTON   "Insert",IDOK,196,204,46,13
+    PUSHBUTTON      "Cancel",IDCANCEL,247,204,46,13
+END
+
+IDD_TAPE_RENAME DIALOGEX 100, 100, 150, 46
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Rename"
+FONT 9, "ＭＳ Ｐゴシック", 0, 0, 0x0
+BEGIN
+    LTEXT           "File name (6 characters):",IDC_STATIC,7,8,90,8
+    EDITTEXT        IDC_TAPE_NAME,98,6,45,12,ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK",IDOK,54,26,42,13
+    PUSHBUTTON      "Cancel",IDCANCEL,101,26,42,13
+END
+
+IDD_REG_EDIT DIALOGEX 100, 100, 152, 39
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Set Register"
 FONT 9, "ＭＳ Ｐゴシック", 0, 0, 0x0
 BEGIN
-    EDITTEXT        IDC_REG_EDITBOX,41,9,33,12,ES_RIGHT | ES_AUTOHSCROLL
+    EDITTEXT        IDC_REG_EDITBOX,41,9,60,12,ES_AUTOHSCROLL
     LTEXT           "",IDC_REG_EDIT_TEXT,5,10,34,8
-    DEFPUSHBUTTON   "Ok",IDOK,75,6,35,12
-    PUSHBUTTON      "Cancel",IDCANCEL,75,20,35,12
+    DEFPUSHBUTTON   "Ok",IDOK,110,6,35,12
+    PUSHBUTTON      "Cancel",IDCANCEL,110,20,35,12
 END
 
 IDD_MEM_RANGE DIALOGEX 100, 100, 150, 48
@@ -1293,7 +1431,7 @@ STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Set Watch"
 FONT 9, "ＭＳ Ｐゴシック", 0, 0, 0x0
 BEGIN
-    LTEXT           "Addr / label:",IDC_STATIC,5,10,55,8
+    LTEXT           "Addr/<label>:",IDC_STATIC,5,10,55,8
     EDITTEXT        IDC_WATCH_ADDR,62,8,33,12,ES_AUTOHSCROLL
     CONTROL         "Sub CPU",IDC_WATCH_SUBCPU,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,5,26,60,10
     CONTROL         "Word (2 bytes)",IDC_WATCH_WORD,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,5,40,90,10

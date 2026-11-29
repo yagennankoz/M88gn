@@ -13,6 +13,10 @@
 #include "codemon.h"
 #include "patbp.h"
 #include "labeledit.h"
+#include "tapedecode.h"
+#include "tapeview.h"
+#include "messages.h"
+#include "pc88/tapemgr.h"
 #include "dpi.h"
 
 #ifndef WM_DPICHANGED
@@ -42,6 +46,7 @@ COLORREF MemoryMonitor::col[0x100] = { 0 };
 //
 MemoryMonitor::MemoryMonitor()
 {
+	rangetitle = 0;
 	mid = -1;
 	mm = 0;
 	sumtype = sum_none;
@@ -383,6 +388,13 @@ BOOL MemoryMonitor::DlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 
 		case IDM_MEM_LOADRANGE:
 			LoadRange();
+			break;
+
+		case IDM_MEM_TOTAPE_MC:			// テープへ (M88gn)
+			SaveToTape(false);
+			break;
+		case IDM_MEM_TOTAPE_BASIC:
+			SaveToTape(true);
 			break;
 
 		case IDM_MEM_FIND:
@@ -1036,10 +1048,9 @@ void MemoryMonitor::ShowCursorAddr(int addr)
 {
 	if (addr == curaddr)
 		return;
-	HWND hwnd = GetHWnd();
-	HMENU hmenu = hwnd ? GetMenu(hwnd) : 0;
-	if (!hmenu)
+	if (!GetHWnd())
 		return;
+	// ペインに入っているとメニューバーが外れて GetMenu は 0 だが、Addr の欄はペインの帯に描く (AddrBarItem に任せる)
 	curaddr = addr;
 	char text[64];
 	const char* label = addr >= 0 ? core->GetDebugger()->GetLabel(ShownCpu(), addr, ShownBankAt(addr)) : 0;
@@ -1126,7 +1137,18 @@ void MemoryMonitor::ShowDataMenu(HWND hdlg, POINT p)
 {
 	int a = AddrAtPos(p);
 	if (a < 0)
+	{
+		// データの外 (M88gn): Go to Address だけ
+		HMENU hm = CreatePopupMenu();
+		AppendMenu(hm, MF_STRING, 1, "&Go to Address...\tCtrl+G");
+		POINT sp;
+		GetCursorPos(&sp);
+		int c = TrackPopupMenu(hm, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, sp.x, sp.y, 0, hdlg, 0);
+		DestroyMenu(hm);
+		if (c == 1)
+			GotoAddress();
 		return;
+	}
 	uint addr = uint(a);
 
 	// メニューに出す番地 (M88gn): ラベルがあれば「名前(1234H)」、無ければ「1234H」(括弧で囲む項目は「(1234H)」)。
@@ -1149,8 +1171,10 @@ void MemoryMonitor::ShowDataMenu(HWND hdlg, POINT p)
 	char buf[96];
 	wsprintf(buf, watched ? "Remove &Watch %s" : "Add &Watch %s", pat);
 
-	enum { cmd_watch = 1, cmd_bread, cmd_bwrite, cmd_code, cmd_label, cmd_unlabel };
+	enum { cmd_watch = 1, cmd_bread, cmd_bwrite, cmd_code, cmd_label, cmd_unlabel, cmd_bexec, cmd_goto };
 	HMENU hmenu = CreatePopupMenu();
+	AppendMenu(hmenu, MF_STRING, cmd_goto, "&Go to Address...\tCtrl+G");	// M88gn
+	AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
 	AppendMenu(hmenu, MF_STRING, cmd_watch, buf);
 	AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
 	// 読み・書きのブレークポイント (M88gn)。チェックが付いていれば、選ぶと外す
@@ -1158,6 +1182,8 @@ void MemoryMonitor::ShowDataMenu(HWND hdlg, POINT p)
 	AppendMenu(hmenu, MF_STRING | (FindMemBreak(addr, false) >= 0 ? MF_CHECKED : 0), cmd_bread, buf);
 	wsprintf(buf, "Break on Wri&te %s", pat);
 	AppendMenu(hmenu, MF_STRING | (FindMemBreak(addr, true) >= 0 ? MF_CHECKED : 0), cmd_bwrite, buf);
+	wsprintf(buf, "Break on E&xecute %s", pat);		// 実行 (M88gn)
+	AppendMenu(hmenu, MF_STRING | (FindMemBreak(addr, brk_exec) >= 0 ? MF_CHECKED : 0), cmd_bexec, buf);
 	AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
 	wsprintf(buf, "Show %s in &Code", at);
 	AppendMenu(hmenu, MF_STRING | (codemon ? 0 : MF_GRAYED), cmd_code, buf);
@@ -1176,10 +1202,18 @@ void MemoryMonitor::ShowDataMenu(HWND hdlg, POINT p)
 	int cmd = TrackPopupMenu(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, sp.x, sp.y, 0, hdlg, 0);
 	DestroyMenu(hmenu);
 
-	if (cmd == cmd_watch)
+	if (cmd == cmd_goto)
+		GotoAddress();
+	else if (cmd == cmd_watch)
 		ToggleWatch(addr);
 	else if (cmd == cmd_bread || cmd == cmd_bwrite)
 		ToggleMemBreak(addr, cmd == cmd_bwrite);
+	else if (cmd == cmd_bexec)
+	{
+		ToggleMemBreak(addr, brk_exec);
+		if (codemon)
+			codemon->Update();			// コードの窓の * も
+	}
 	else if (cmd == cmd_code && codemon)
 		codemon->ShowAddress(addr, GetHInst(), GetWindow(hdlg, GW_OWNER));
 	else if (cmd == cmd_label || cmd == cmd_unlabel)
@@ -1212,7 +1246,8 @@ int MemoryMonitor::MarkAt(uint addr)
 	for (size_t b = 0; b < bpshown.size() && !(m & 2); b++)
 	{
 		const Debugger::BreakPoint& bp = bpshown[b];
-		if (addr >= bp.addr && addr < bp.addr + bp.length)
+		if (addr >= bp.addr && addr < bp.addr + bp.length
+			&& !(bp.usebank && bp.cpu == Debugger::cpu_main && ShownBankAt(addr) != int(bp.bank)))	// バンクの条件 (M88gn)
 		{
 			if (bp.enabled)
 				m |= 2;
@@ -1225,32 +1260,35 @@ int MemoryMonitor::MarkAt(uint addr)
 	return m;
 }
 
-int MemoryMonitor::FindMemBreak(uint addr, bool write)
+int MemoryMonitor::FindMemBreak(uint addr, int kind)
 {
 	Debugger* dbg = core->GetDebugger();
 	Debugger::CpuTarget cpu = ShownCpu();
 	for (int i = 0; i < dbg->GetBreakPointCount(); i++)
 	{
 		Debugger::BreakPoint bp;
-		if (dbg->GetBreakPoint(i, &bp) && bp.cpu == cpu && !bp.io && (write ? bp.write : bp.read)
+		if (dbg->GetBreakPoint(i, &bp) && bp.cpu == cpu && !bp.io && !bp.pattern
+			&& (kind == brk_exec ? bp.exec : kind == brk_write ? bp.write : bp.read)
 			&& addr >= bp.addr && addr < bp.addr + bp.length)
 			return i;
 	}
 	return -1;
 }
 
-// 読み (書き) のブレークポイントを切り替える。addr を含むものがあれば、その読み (書き) を外し
+// 読み (書き・実行) のブレークポイントを切り替える。addr を含むものがあれば、その読み (書き・実行) を外し
 // (実行・読み・書きのどれも無くなれば消す)、無ければ 1 バイトのブレークポイントを足す
-void MemoryMonitor::ToggleMemBreak(uint addr, bool write)
+void MemoryMonitor::ToggleMemBreak(uint addr, int kind)
 {
 	core->Lock();
 	Debugger* dbg = core->GetDebugger();
-	int i = FindMemBreak(addr, write);
+	int i = FindMemBreak(addr, kind);
 	if (i >= 0)
 	{
 		Debugger::BreakPoint bp;
 		dbg->GetBreakPoint(i, &bp);
-		if (write)
+		if (kind == brk_exec)
+			bp.exec = false;
+		else if (kind == brk_write)
 			bp.write = false;
 		else
 			bp.read = false;
@@ -1266,8 +1304,9 @@ void MemoryMonitor::ToggleMemBreak(uint addr, bool write)
 		bp.addr = addr & 0xffff;
 		bp.length = 1;
 		bp.cpu = uint8(ShownCpu());
-		bp.read = !write;
-		bp.write = write;
+		bp.read = kind == brk_read;
+		bp.write = kind == brk_write;
+		bp.exec = kind == brk_exec;
 		bp.enabled = true;
 		dbg->AddBreakPoint(bp);
 	}
@@ -1291,9 +1330,11 @@ BOOL MemoryMonitor::RDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM)
 	switch (msg)
 	{
 	case WM_INITDIALOG:
-		SetWindowText(hdlg, rangeload ? "Load Range" : "Save Range");
+		SetWindowText(hdlg, rangetitle ? rangetitle : rangeload ? "Load Range" : "Save Range");
 		wsprintf(buf, "%.4x", rangestart);
 		SetDlgItemText(hdlg, IDC_RANGE_START, buf);
+		AddAddrTip(hdlg, IDC_RANGE_START);		// 番地か <ラベル> の説明 (M88gn)
+		AddAddrTip(hdlg, IDC_RANGE_END);		// 番地か <ラベル> の説明 (M88gn)
 		wsprintf(buf, "%.4x", rangeend);
 		SetDlgItemText(hdlg, IDC_RANGE_END, buf);
 		// 読み込みは、終わりをファイルの大きさで決める
@@ -1388,6 +1429,96 @@ bool MemoryMonitor::SaveRange()
 	core->Unlock();
 	fio.Write(img, n);
 	delete[] img;
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+//	メモリからテープへ (M88gn)。開いているテープ (T88・CMT) の最後に 1 つのファイルとして足す (保存はテープの Save)。
+//	マシン語: 今表示しているバンクの範囲を、モニターの W と同じ形 (3A 番地 チェックサム、255 バイトまでのレコード)。
+//	BASIC: メインの RAM から、行のつながりが一番長いプログラムを探して、D3 x10 + 名前の後に置く
+//
+bool MemoryMonitor::SaveToTape(bool basic)
+{
+	HWND hdlg = GetHWnd();
+	HWND mainwnd = GetWindow(hdlg, GW_OWNER) ? GetWindow(hdlg, GW_OWNER) : GetAncestor(hdlg, GA_ROOT);
+	const char* cap = basic ? "Save BASIC Program to Tape" : "Save Range to Tape";
+	core->Lock();
+	TapeManager* tape = core->GetTapeManager();
+	bool open = tape->IsOpen() && !tape->IsWave();
+	bool canedit = tape->CanEdit();
+	core->Unlock();
+	if (!open)
+	{
+		MessageBox(hdlg, "先にテープ (T88 か CMT) を開いてください。新しいテープは Tape → New... で作れます。", cap, MB_OK | MB_ICONINFORMATION);
+		return false;
+	}
+	if (!canedit)
+	{
+		MessageBox(hdlg, "モーターが回っている間と録音中は、テープに足せません。", cap, MB_OK | MB_ICONWARNING);
+		return false;
+	}
+
+	std::vector<uint8> bytes;
+	char what[96];
+	if (!basic)
+	{
+		rangetitle = cap;
+		bool ok = AskRange(false);
+		rangetitle = 0;
+		if (!ok)
+			return false;
+		std::vector<uint8> mem(0x10000);
+		core->Lock();
+		core->GetDebugger()->SetSuppressBreak(true);
+		for (uint a = rangestart; a <= rangeend; a++)
+			mem[a] = uint8(GetBus()->Read8(a));
+		core->GetDebugger()->SetSuppressBreak(false);
+		core->Unlock();
+		TapeDecode::MakeMonitor(&mem[0], rangestart, rangeend, bytes);
+		wsprintf(what, "machine code %.4X-%.4X", rangestart, rangeend);
+		if (core->GetBasicMode() & 0x20)
+		{
+			// N88-BASIC のモニターの形式: レコードの前に $$$ + 名前 6 文字 (N-BASIC のモニターには無い)
+			char name[8] = "";
+			if (!AskTapeName(GetHInst(), hdlg, name, "Monitor file name (N88-BASIC)"))
+				return false;
+			char head[10];
+			wsprintf(head, "$$$%-6s", name);
+			bytes.insert(bytes.begin(), head, head + 9);
+		}
+	}
+	else
+	{
+		std::vector<uint8> ram(0x10000);
+		core->Lock();
+		memcpy(&ram[0], core->GetMem1()->GetRAM(), 0x10000);
+		core->Unlock();
+		uint s, e;
+		int lines;
+		if (!TapeDecode::FindBasic(&ram[0], &s, &e, &lines))
+		{
+			MessageBox(hdlg, "メインの RAM に BASIC のプログラムが見つかりません。", cap, MB_OK | MB_ICONWARNING);
+			return false;
+		}
+		char name[8] = "";
+		if (!AskTapeName(GetHInst(), hdlg, name, "BASIC program name"))
+			return false;
+		TapeDecode::MakeBasic(&ram[0], s, e, name, bytes);
+		wsprintf(what, "BASIC \"%s\" (%d lines, %.4X-%.4X)", name, lines, s, e - 1);
+	}
+
+	core->Lock();
+	bool ok = tape->AppendBytes(bytes, 0x01cc);		// 1200 ボー
+	int n = tape->GetEntryCount();
+	core->Unlock();
+	if (!ok)
+	{
+		MessageBox(hdlg, "テープに足せませんでした。", cap, MB_OK | MB_ICONERROR);
+		return false;
+	}
+	SendMessage(mainwnd, WM_M88_TAPEEDIT, tapeedit_changed, 0);
+	EnableStatus(true);
+	PutStatus("Added %s to the tape as file %d (not saved yet)", what, n);
 	return true;
 }
 

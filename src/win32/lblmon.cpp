@@ -252,17 +252,27 @@ void LabelMonitor::ShowInMemory(const Entry& e)
 
 void LabelMonitor::ShowRowMenu(HWND hdlg, int index)
 {
-	Entry e = entries[index];
-	enum { cmd_code = 1, cmd_mem, cmd_edit, cmd_remove };
+	// index ‚ª•‰‚È‚çs‚Ì–³‚¢Š (M88gn): Add ‚¾‚¯
+	bool ok = index >= 0 && index < int(entries.size());
+	Entry e;
+	if (ok)
+		e = entries[index];
+	UINT en = ok ? 0 : MF_GRAYED;
+	enum { cmd_code = 1, cmd_mem, cmd_edit, cmd_remove, cmd_add };
 	HMENU hmenu = CreatePopupMenu();
-	char buf[64];
-	wsprintf(buf, "Show %.4XH in &Code", e.addr);
-	AppendMenu(hmenu, MF_STRING | (codemon ? 0 : MF_GRAYED), cmd_code, buf);
-	wsprintf(buf, "Show %.4XH in M&emory", e.addr);
-	AppendMenu(hmenu, MF_STRING | (memmon ? 0 : MF_GRAYED), cmd_mem, buf);
+	AppendMenu(hmenu, MF_STRING, cmd_add, "&Add...");
 	AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
-	AppendMenu(hmenu, MF_STRING, cmd_edit, "&Edit Label...");
-	AppendMenu(hmenu, MF_STRING, cmd_remove, "&Remove Label");
+	char buf[64];
+	if (ok)
+	{
+		wsprintf(buf, "Show %.4XH in &Code", e.addr);
+		AppendMenu(hmenu, MF_STRING | (codemon ? 0 : MF_GRAYED), cmd_code, buf);
+		wsprintf(buf, "Show %.4XH in M&emory", e.addr);
+		AppendMenu(hmenu, MF_STRING | (memmon ? 0 : MF_GRAYED), cmd_mem, buf);
+		AppendMenu(hmenu, MF_SEPARATOR, 0, 0);
+	}
+	AppendMenu(hmenu, MF_STRING | en, cmd_edit, "&Edit Label...");
+	AppendMenu(hmenu, MF_STRING | en, cmd_remove, "&Remove Label");
 
 	POINT sp;
 	GetCursorPos(&sp);
@@ -271,6 +281,7 @@ void LabelMonitor::ShowRowMenu(HWND hdlg, int index)
 
 	switch (cmd)
 	{
+	case cmd_add:		AddNew(); break;
 	case cmd_code:		ShowInCode(e); break;
 	case cmd_mem:		ShowInMemory(e); break;
 	case cmd_edit:		EditSelected(); break;
@@ -376,6 +387,8 @@ BOOL LabelMonitor::DlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 				else if (msg == WM_RBUTTONUP)
 					ShowRowMenu(hdlg, i);
 			}
+			else if (msg == WM_RBUTTONUP)
+				ShowRowMenu(hdlg, -1);		// s‚Ì–³‚¢Š: Add ‚¾‚¯ (M88gn)
 		}
 		if (msg == WM_RBUTTONUP)
 			return TRUE;

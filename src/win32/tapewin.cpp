@@ -10,6 +10,9 @@
 #include "status.h"
 #include "resource.h"
 #include "uitheme.h"
+#include "messages.h"
+#include "winvars.h"
+#include "winexapi.h"
 #include <math.h>
 
 #ifndef WM_DPICHANGED
@@ -54,20 +57,30 @@ static const char* const buttonlabel[] =
 TapeWindow::TapeWindow()
 : hinst(0), owner(0), hwnd(0), core(0), tape(0),
   posx(0), posy(0), width(0), height(0), placed(false), visible(false), dpi(96),
-  fnormal(0), fbig(0), fsmall(0), rowh(20), scroll(0),
+  fnormal(0), fbig(0), fsmall(0), fdisp(0), fdisps(0), rowh(20), scroll(0),
   hoverbtn(-1), pressbtn(-1), hoverrow(-1), tracking(false),
   serial(~0u), shownsec(-1), current(-1),
-  animating(false), animms(0), rate(0), accms(0), accdt(0), polltick(0), frametick(0)
+  srcscroll(0), srchover(-1), hoversrcbtn(-1), dragkind(0), dragrow(-1), dropslot(-1), dragging(false),
+  animating(false), animms(0), rate(0), accms(0), accdt(0), polltick(0), frametick(0),
+  meterseg(0), peakseg(-1), peaktick(0)
 {
 	angle[0] = angle[1] = 0;
 	memset(&rcfile, 0, sizeof(rcfile));
 	memset(&rccas, 0, sizeof(rccas));
 	memset(&rccounter, 0, sizeof(rccounter));
+	memset(&rcmeter, 0, sizeof(rcmeter));
+	memset(&rcdisp, 0, sizeof(rcdisp));
+	memset(&rcstatus, 0, sizeof(rcstatus));
 	memset(&rcbar, 0, sizeof(rcbar));
 	memset(&rclist, 0, sizeof(rclist));
 	memset(rcbtn, 0, sizeof(rcbtn));
 	memset(&rcspeedlabel, 0, sizeof(rcspeedlabel));
 	memset(&rcvollabel, 0, sizeof(rcvollabel));
+	memset(&rcsrchdr, 0, sizeof(rcsrchdr));
+	memset(&rcsrcbtn, 0, sizeof(rcsrcbtn));
+	memset(&rcsrcclose, 0, sizeof(rcsrcclose));
+	memset(&rcsrc, 0, sizeof(rcsrc));
+	dragstart.x = dragstart.y = 0;
 	st.open = st.wave = st.motor = st.recording = st.recarm = st.writeprotect = st.cancue = false;
 	st.speed = 1;
 	st.volume = 100;
@@ -208,6 +221,10 @@ void TapeWindow::Refresh(bool force)
 	s.volume = tape->GetVolume();
 	s.ms = tape->GetTimeMs();
 	s.file = tape->GetFileName();
+	s.modified = tape->IsModified();
+	s.canedit = tape->CanEdit();
+	s.canundo = tape->CanUndo();
+	s.saveinplace = tape->CanSaveInPlace();
 	if (serial != tape->GetSerial())
 	{
 		serial = tape->GetSerial();
@@ -245,6 +262,7 @@ void TapeWindow::Refresh(bool force)
 	bool changed = force || listchanged
 		|| s.open != st.open || s.motor != st.motor || s.recording != st.recording || s.recarm != st.recarm
 		|| s.writeprotect != st.writeprotect || s.cancue != st.cancue || s.speed != st.speed || s.volume != st.volume || s.file != st.file
+		|| s.modified != st.modified || s.saveinplace != st.saveinplace
 		|| s.length / 1000 != st.length / 1000;
 	int barw = rcbar.right - rcbar.left;
 	int oldpx = st.length ? int((unsigned __int64)(Min(st.ms, st.length)) * barw / st.length) : 0;
@@ -270,7 +288,8 @@ void TapeWindow::Refresh(bool force)
 	}
 	if (changed)
 		InvalidateRect(hwnd, 0, false);
-	SetAnimate(st.open && st.motor);
+	// モーターが回っている間と、メーターが落ちきるまで動かす
+	SetAnimate((st.open && st.motor) || meterseg > 0 || peakseg >= 0);
 }
 
 void TapeWindow::SetAnimate(bool on)
@@ -336,6 +355,10 @@ static void PackRadii(double ms, uint lengthms, double r[2])
 
 void TapeWindow::Animate()
 {
+	if (UpdateMeter())
+		InvalidateRect(hwnd, &rcmeter, false);
+	if (!st.motor && meterseg == 0 && peakseg < 0)
+		SetAnimate(false);
 	DWORD now = GetTickCount();
 	double dt = double(now - frametick);
 	frametick = now;
@@ -748,6 +771,8 @@ void TapeWindow::MakeFonts()
 	if (fnormal) DeleteObject(fnormal);
 	if (fbig) DeleteObject(fbig);
 	if (fsmall) DeleteObject(fsmall);
+	if (fdisp) DeleteObject(fdisp);
+	if (fdisps) DeleteObject(fdisps);
 	NONCLIENTMETRICSW ncm;
 	Dpi::GetNonClientMetrics(&ncm, dpi);
 	LOGFONTW lf = ncm.lfMessageFont;
@@ -759,6 +784,13 @@ void TapeWindow::MakeFonts()
 	lf.lfWeight = FW_SEMIBOLD;
 	lstrcpyW(lf.lfFaceName, L"Consolas");
 	fbig = CreateFontIndirectW(&lf);
+	// 表示窓の状態 (PLAY など) と、メーターの目盛り
+	lf.lfHeight = -S(13);
+	lf.lfWeight = FW_BOLD;
+	fdisp = CreateFontIndirectW(&lf);
+	lf.lfHeight = -S(11);
+	lf.lfWeight = FW_NORMAL;
+	fdisps = CreateFontIndirectW(&lf);
 
 	HDC hdc = GetDC(hwnd);
 	HGDIOBJ old = SelectObject(hdc, fnormal);
@@ -780,32 +812,37 @@ void TapeWindow::Layout()
 	int casw = Min(S(210), int((cw - 2 * m) * 50 / 100));
 	int cash = int(casw * casheight / caswidth + 0.5);
 	SetRect(&rccas, m, rcfile.bottom + S(6), m + casw, rcfile.bottom + S(6) + cash);
-	int rx = rccas.right + S(14), dh = S(26);
-	// 左に字 (Speed・Volume)、右にプルダウン (値だけ)。まとめて右に寄せる
-	int lw = S(58);
-	// プルダウンの幅は、一番長い値と三角が入るだけ (字の幅を測る)
-	int ddw = 0;
+	// 右: デッキの表示窓 (状態・カウンター・レベルメーター)。その下に Speed・Volume を 2 列で (M88gn)
+	int rx = rccas.right + S(14), rr = cw - m;
+	int hstat, hbig, hscale, hcap;
 	{
-		static const char* const values[] = { "x1", "x2", "x4", "x8", "Off", "25%", "50%", "75%", "100%" };
 		HDC hdc = GetDC(hwnd);
-		HGDIOBJ of = SelectObject(hdc, fnormal);
-		for (int i = 0; i < int(sizeof(values) / sizeof(values[0])); i++)
-		{
-			SIZE sz;
-			GetTextExtentPoint32(hdc, values[i], strlen(values[i]), &sz);
-			ddw = Max(ddw, int(sz.cx));
-		}
+		TEXTMETRIC tm;
+		HGDIOBJ of = SelectObject(hdc, fdisp);
+		GetTextMetrics(hdc, &tm); hstat = tm.tmHeight;
+		SelectObject(hdc, fbig);
+		GetTextMetrics(hdc, &tm); hbig = tm.tmHeight;
+		SelectObject(hdc, fdisps);
+		GetTextMetrics(hdc, &tm); hscale = tm.tmHeight;
+		SelectObject(hdc, fsmall);
+		GetTextMetrics(hdc, &tm); hcap = tm.tmHeight;
 		SelectObject(hdc, of);
 		ReleaseDC(hwnd, hdc);
-		ddw += S(8) + S(22);			// 左の余白と、右の三角の分 (PaintDropdown と合わせる)
 	}
-	int dx = Max(rx, int(cw - m - ddw - lw));
-	SetRect(&rcspeedlabel, dx, rccas.top, dx + lw, rccas.top + dh);
-	SetRect(&rcvollabel, dx, rccas.top + dh + S(4), dx + lw, rccas.top + 2 * dh + S(4));
-	SetRect(&rcbtn[dd_speed], dx + lw, rccas.top, cw - m, rccas.top + dh);
-	SetRect(&rcbtn[dd_vol], dx + lw, rccas.top + dh + S(4), cw - m, rccas.top + 2 * dh + S(4));
-	SetRect(&rccounter, rx, rcbtn[dd_vol].bottom + S(2), cw - m, Max(int(rccas.bottom), int(rcbtn[dd_vol].bottom + S(56))));
-	int bary = Max(int(rccas.bottom), int(rccounter.bottom));
+	int pad = S(10);
+	rcdisp.left = rx, rcdisp.right = rr, rcdisp.top = rccas.top;
+	SetRect(&rcstatus, rx + pad, rcdisp.top + S(7), rr - pad, rcdisp.top + S(7) + hstat);
+	SetRect(&rccounter, rx + pad, rcstatus.bottom, rr - pad, rcstatus.bottom + hbig);
+	SetRect(&rcmeter, rx + pad, rccounter.bottom + S(4), rr - pad, rccounter.bottom + S(4) + S(6) + S(3) + hscale);
+	rcdisp.bottom = rcmeter.bottom + S(7);
+	// Speed・Volume は 1 行に並べた小さなプルダウン (見出しはプルダウンの中に灰色で)
+	int gapx = S(8), half = (rr - rx - gapx) / 2, dh = hcap + S(8);
+	int cy = rcdisp.bottom + S(6);
+	SetRectEmpty(&rcspeedlabel);
+	SetRectEmpty(&rcvollabel);
+	SetRect(&rcbtn[dd_speed], rx, cy, rx + half, cy + dh);
+	SetRect(&rcbtn[dd_vol], rx + half + gapx, cy, rr, cy + dh);
+	int bary = Max(int(rccas.bottom), int(rcbtn[dd_vol].bottom));
 	SetRect(&rcbar, m, bary + S(8), cw - m, bary + S(18));
 	int gap = S(4);
 	int by = rcbar.bottom + S(10), bh = S(30);
@@ -814,7 +851,37 @@ void TapeWindow::Layout()
 		SetRect(&rcbtn[i], m + i * (bw + gap), by, m + i * (bw + gap) + bw, by + bh);
 	rcbtn[nbuttons - 1].right = cw - m;
 	int ly = by + bh + S(10);
-	SetRect(&rclist, m, ly, cw - m, Max(int(ly + rowh), int(cr.bottom - m)));
+	// 一覧の下に元のテープの欄 (M88gn)。開いていれば一覧の高さの 45% を使う
+	int bottom = Max(int(ly + rowh), int(cr.bottom - m));
+	int hdrh = rowh + S(6);
+	if (!srcfile.empty())
+	{
+		int avail = bottom - ly - hdrh - S(6);
+		int mainh = Max(int(rowh) * 2, avail * 55 / 100);
+		SetRect(&rclist, m, ly, cw - m, ly + mainh);
+		SetRect(&rcsrchdr, m, rclist.bottom + S(6), cw - m, rclist.bottom + S(6) + hdrh);
+		SetRect(&rcsrc, m, rcsrchdr.bottom, cw - m, Max(int(rcsrchdr.bottom + rowh), bottom));
+	}
+	else
+	{
+		SetRect(&rclist, m, ly, cw - m, Max(int(ly + rowh), bottom - hdrh - S(6)));
+		SetRect(&rcsrchdr, m, rclist.bottom + S(6), cw - m, rclist.bottom + S(6) + hdrh);
+		SetRect(&rcsrc, 0, 0, 0, 0);
+	}
+	{
+		HDC hdc = GetDC(hwnd);
+		HGDIOBJ of = SelectObject(hdc, fnormal);
+		SIZE sz;
+		GetTextExtentPoint32(hdc, "Browse...", 9, &sz);
+		SelectObject(hdc, of);
+		ReleaseDC(hwnd, hdc);
+		int bw2 = sz.cx + S(20);
+		int bt = rcsrchdr.top + S(2), bb = rcsrchdr.bottom - S(2);
+		SetRect(&rcsrcclose, rcsrchdr.right - (bb - bt), bt, rcsrchdr.right, bb);
+		SetRect(&rcsrcbtn, rcsrcclose.left - S(4) - bw2, bt, rcsrcclose.left - S(4), bb);
+		if (srcfile.empty())
+			SetRect(&rcsrcclose, 0, 0, 0, 0), OffsetRect(&rcsrcbtn, rcsrchdr.right - rcsrcbtn.right, 0);
+	}
 	UpdateScroll();
 }
 
@@ -863,7 +930,7 @@ bool TapeWindow::ButtonEnabled(int i)
 	case btn_rewind:	return st.open && !st.recording;
 	case btn_prev:
 	case btn_next:		return st.cancue;
-	case btn_rec:		return st.open && !st.writeprotect && !st.wave;
+	case btn_rec:		return st.open && !st.writeprotect && !st.wave && (st.recarm || !st.modified);	// 編集を保存していなければ録音しない (M88gn)
 	}
 	if (i == dd_speed)
 		return !st.wave;			// RAW は Tape speed が効かない (いつも等速)
@@ -924,6 +991,258 @@ void TapeWindow::CueRow(int row)
 }
 
 // ---------------------------------------------------------------------------
+//	中身を見る窓 (M88gn)
+//
+void TapeWindow::ViewEntry(bool source, int row)
+{
+	std::vector<uint8> d;
+	std::string label;
+	if (source)
+	{
+		if (row < 0 || row >= srcimg.Count())
+			return;
+		srcimg.GetData(row, d);
+		size_t q = srcfile.find_last_of("\\/");
+		label = (q == std::string::npos ? srcfile : srcfile.substr(q + 1));
+		label += " #" + std::to_string(row + 1) + "  " + srcrows[row].first;
+	}
+	else
+	{
+		if (!tape || row < 0 || row >= int(cues.size()))
+			return;
+		core->Lock();
+		tape->GetEntryData(row, d);
+		core->Unlock();
+		size_t q = st.file.find_last_of("\\/");
+		label = (q == std::string::npos ? st.file : st.file.substr(q + 1));
+		label += " #" + std::to_string(row + 1) + "  " + cues[row].label;
+	}
+	viewer.Init(hinst, owner, core);
+	viewer.Show(d, label.c_str());
+}
+
+// ---------------------------------------------------------------------------
+//	元のテープ (M88gn)。読むだけで開き、行を上の一覧へドラッグするとコピーする
+//
+void TapeWindow::OpenSource()
+{
+	OFNV5 ofn;
+	memset(&ofn, 0, sizeof(ofn));
+	ofn.lStructSize = WINVAR(OFNSIZE);
+	char filename[MAX_PATH];
+	filename[0] = 0;
+	ofn.hwndOwner = owner;
+	ofn.lpstrFilter = "Tape image (*.t88;*.cmt)\0*.t88;*.cmt\0"
+					  "T88 tape image (*.t88)\0*.t88\0"
+					  "CMT tape image (*.cmt)\0*.cmt\0";
+	ofn.lpstrFile = filename;
+	ofn.nMaxFile = MAX_PATH;
+	ofn.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
+	ofn.lpstrTitle = "Open a tape to copy from";
+	if (!GetOpenFileName(&ofn))
+		return;
+	std::vector<uint8> b;
+	TapeImage img;
+	if (!TapeManager::ReadAll(filename, b)
+		|| !img.Parse(b.empty() ? 0 : &b[0], b.size(), TapeImage::Format(TapeManager::FormatOf(filename))))
+	{
+		MessageBox(owner, "テープのファイルを読めませんでした。", "M88", MB_OK | MB_ICONERROR);
+		return;
+	}
+	srcimg = img;
+	srcfile = filename;
+	srcrows.clear();
+	for (int i = 0; i < srcimg.Count(); i++)
+	{
+		std::pair<std::string, std::string> r;
+		srcimg.Describe(i, r.first, r.second);
+		srcrows.push_back(r);
+	}
+	srcscroll = 0;
+	srchover = -1;
+	Layout();
+	InvalidateRect(hwnd, 0, false);
+}
+
+void TapeWindow::CloseSource()
+{
+	srcimg = TapeImage();
+	srcfile.clear();
+	srcrows.clear();
+	srcscroll = 0;
+	srchover = hoversrcbtn = -1;
+	Layout();
+	InvalidateRect(hwnd, 0, false);
+}
+
+void TapeWindow::ScrollSource(int p)
+{
+	int rows = Max(1, int((rcsrc.bottom - rcsrc.top) / rowh));
+	p = Limit(p, Max(0, int(srcrows.size()) - rows), 0);
+	if (p != srcscroll)
+	{
+		srcscroll = p;
+		InvalidateRect(hwnd, 0, false);
+	}
+}
+
+int TapeWindow::HitSourceRow(int x, int y)
+{
+	POINT pt = { x, y };
+	if (!PtInRect(&rcsrc, pt))
+		return -1;
+	int r = (y - rcsrc.top - 1) / rowh + srcscroll;
+	return r < int(srcrows.size()) ? r : -1;
+}
+
+int TapeWindow::DropSlot(int y)
+{
+	if (!st.open || st.wave || !st.canedit)
+		return -1;
+	int n = int(cues.size());
+	int rel = y - (rclist.top + 1);
+	int slot = scroll + (rel + rowh / 2) / rowh;
+	slot = Limit(slot, n, 0);
+	if (dragkind == 1 && (slot == dragrow || slot == dragrow + 1))
+		return -1;						// 動かない
+	return slot;
+}
+
+void TapeWindow::Changed()
+{
+	SendMessage(owner, WM_M88_TAPEEDIT, tapeedit_changed, 0);
+	Refresh(true);
+}
+
+void TapeWindow::EndDrag(bool drop, int x, int y)
+{
+	int kind = dragkind, row = dragrow;
+	bool moved = dragging;
+	int slot = dropslot;
+	dragkind = 0, dragrow = -1, dropslot = -1, dragging = false;
+	if (GetCapture() == hwnd)
+		ReleaseCapture();
+	SetCursor(LoadCursor(0, IDC_ARROW));
+	InvalidateRect(hwnd, 0, false);
+	if (!drop)
+		return;
+	if (!moved)
+	{
+		if (kind == 1)
+			CueRow(row);				// 動かさずに離した: 今までどおり頭出し
+		return;
+	}
+	POINT pt = { x, y };
+	if (slot < 0 || !PtInRect(&rclist, pt))
+		return;
+	core->Lock();
+	bool ok = kind == 1 ? tape->MoveEntry(row, slot) : tape->InsertEntry(slot, srcimg, row);
+	core->Unlock();
+	if (ok)
+		Changed();
+}
+
+void TapeWindow::ShowSourceMenu(int row)
+{
+	Refresh(true);
+	HMENU hm = CreatePopupMenu();
+	if (!hm)
+		return;
+	UINT ed = (st.open && !st.wave && st.canedit) ? MF_ENABLED : MF_GRAYED;
+	if (row >= 0)
+	{
+		AppendMenu(hm, MF_STRING, 4, "&View Contents...");
+		AppendMenu(hm, MF_STRING | ed, 1, "&Copy to End of Current Tape");
+	}
+	AppendMenu(hm, MF_STRING, 2, "&Open Another Tape...");
+	AppendMenu(hm, MF_STRING, 3, "C&lose");
+	POINT pt;
+	GetCursorPos(&pt);
+	SetForegroundWindow(owner);
+	UINT id = TrackPopupMenu(hm, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, 0);
+	PostMessage(owner, WM_NULL, 0, 0);
+	DestroyMenu(hm);
+	if (id == 1)
+	{
+		core->Lock();
+		bool ok = tape->InsertEntry(0x7fffffff, srcimg, row);
+		core->Unlock();
+		if (ok)
+			Changed();
+	}
+	else if (id == 2)
+		OpenSource();
+	else if (id == 3)
+		CloseSource();
+	else if (id == 4)
+		ViewEntry(true, row);
+}
+
+// ---------------------------------------------------------------------------
+//	一覧の右クリック: テープの編集 (M88gn)。row が負なら一覧の行の無い所。
+//	操作は本体の窓に WM_M88_TAPEEDIT で頼む (ファイルの選択などの窓を出すため)
+//
+void TapeWindow::ShowRowMenu(int row)
+{
+	if (!tape || !core)
+		return;
+	Refresh(true);
+	if (!st.open || st.wave)
+		return;
+	TapeImage::NameKind kind = TapeImage::name_none;
+	char name[8];
+	int count = int(cues.size());
+	if (row >= 0)
+	{
+		core->Lock();
+		kind = tape->GetEntryName(row, name);
+		core->Unlock();
+	}
+	UINT ed = st.canedit ? MF_ENABLED : MF_GRAYED;
+	HMENU hm = CreatePopupMenu();
+	if (!hm)
+		return;
+	if (row >= 0)
+	{
+		AppendMenu(hm, MF_STRING, 1000, "&View Contents...");
+		AppendMenu(hm, MF_SEPARATOR, 0, 0);
+		AppendMenu(hm, MF_STRING | (row > 0 ? ed : MF_GRAYED), 1 + tapeedit_up, "Move &Up");
+		AppendMenu(hm, MF_STRING | (row + 1 < count ? ed : MF_GRAYED), 1 + tapeedit_down, "Move &Down");
+		AppendMenu(hm, MF_STRING | ed, 1 + tapeedit_duplicate, "Du&plicate");
+		AppendMenu(hm, MF_STRING | ed, 1 + tapeedit_delete, "De&lete");
+		AppendMenu(hm, MF_STRING | (kind != TapeImage::name_none ? ed : MF_GRAYED), 1 + tapeedit_rename, "&Rename...");
+		AppendMenu(hm, MF_STRING, 1 + tapeedit_export, "&Export...");
+		AppendMenu(hm, MF_SEPARATOR, 0, 0);
+		AppendMenu(hm, MF_STRING | ed, 1 + tapeedit_insertbefore, "Insert Tape &Before...");
+		AppendMenu(hm, MF_STRING | ed, 1 + tapeedit_insertafter, "Insert Tape &After...");
+		AppendMenu(hm, MF_STRING | ed, 1 + tapeedit_insertloader, "Insert &Loader...");
+	}
+	else
+	{
+		AppendMenu(hm, MF_STRING | ed, 1 + tapeedit_insertend, "&Insert Tape at End...");
+		if (count == 0)
+			AppendMenu(hm, MF_STRING | ed, 1 + tapeedit_insertloader, "Insert &Loader...");
+	}
+	AppendMenu(hm, MF_SEPARATOR, 0, 0);
+	AppendMenu(hm, MF_STRING | (st.canundo ? MF_ENABLED : MF_GRAYED), 1 + tapeedit_undo, "U&ndo Edit");
+	AppendMenu(hm, MF_STRING | (st.modified ? MF_ENABLED : MF_GRAYED), 1 + tapeedit_save, "&Save");
+	AppendMenu(hm, MF_STRING, 1 + tapeedit_saveas, "Save &As...");
+
+	POINT pt;
+	GetCursorPos(&pt);
+	// この窓は入力を取らないので、メニューの持ち主は本体の窓にする (ShowDropdown と同じ)
+	SetForegroundWindow(owner);
+	UINT id = TrackPopupMenu(hm, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, 0);
+	PostMessage(owner, WM_NULL, 0, 0);
+	DestroyMenu(hm);
+	if (id == 1000)
+		ViewEntry(false, row);
+	else if (id)
+		SendMessage(owner, WM_M88_TAPEEDIT, id - 1, row);
+	Refresh(true);
+}
+
+// ---------------------------------------------------------------------------
 //	描く
 //
 static void FormatTime(char* buf, uint ms)
@@ -940,6 +1259,187 @@ static COLORREF Blend(COLORREF a, COLORREF b, int t)		// t: 0～256 (b の割合)
 	return RGB((GetRValue(a) * (256 - t) + GetRValue(b) * t) >> 8,
 			   (GetGValue(a) * (256 - t) + GetGValue(b) * t) >> 8,
 			   (GetBValue(a) * (256 - t) + GetBValue(b) * t) >> 8);
+}
+
+// ---------------------------------------------------------------------------
+//	レベルメーター (M88gn)
+//	テープの信号の大きさを -20～+3dB の 23 個の区切りで出す (0dB = 1200Hz の信号、2400Hz は約 -2dB)。
+//	音量のプルダウンによらない。-3dB までは緑、0dB までは黄、その上は赤。ピークは 1.5 秒残す
+//
+enum { meterlow = -20, meterhigh = 3, metersegs = meterhigh - meterlow };
+
+bool TapeWindow::UpdateMeter()
+{
+	int lv = tape ? tape->GetMeterLevel() : 0;
+	int seg = 0;
+	if (lv > 0)
+	{
+		double db = 20.0 * log10(lv / 10000.0);
+		seg = Limit(int(floor(db - meterlow + 0.5)), metersegs, 0);
+	}
+	DWORD now = GetTickCount();
+	int peak = peakseg;
+	if (seg > 0 && seg >= peakseg)
+		peak = seg, peaktick = now;
+	else if (peakseg >= 0 && now - peaktick > 1500)
+		peak = seg > 0 ? seg : -1, peaktick = now;
+	bool changed = seg != meterseg || peak != peakseg;
+	meterseg = seg;
+	peakseg = peak;
+	return changed;
+}
+
+//	表示窓の色 (蛍光表示管のような青緑。テーマによらない)
+static const COLORREF flbg = RGB(12, 18, 20), flframe = RGB(70, 78, 82);
+static const COLORREF fllit = RGB(110, 236, 214), flmid = RGB(80, 170, 156), fldim = RGB(52, 112, 104);
+static const COLORREF flunlit = RGB(24, 50, 48), flred = RGB(255, 92, 72), flredunlit = RGB(62, 28, 26);
+
+void TapeWindow::PaintMeter(HDC hdc)
+{
+	RECT r = rcmeter;
+	int w = r.right - r.left;
+	if (w < metersegs * 2 || r.bottom <= r.top)
+		return;
+	HBRUSH bgb = CreateSolidBrush(flbg);
+	FillRect(hdc, &r, bgb);
+	DeleteObject(bgb);
+	int barh = S(6);
+	int gap = Max(1, S(2));
+	for (int i = 0; i < metersegs; i++)
+	{
+		int x0 = r.left + i * w / metersegs, x1 = r.left + (i + 1) * w / metersegs - gap;
+		bool red = meterlow + i + 1 > 0;	// この区切りの上の端が 0dB を越える
+		bool lit = i < meterseg || i == peakseg - 1;
+		COLORREF c = lit ? (red ? flred : fllit) : (red ? flredunlit : flunlit);
+		HBRUSH b = CreateSolidBrush(c);
+		RECT sr = { x0, r.top, Max(x0 + 1, x1), r.top + barh };
+		FillRect(hdc, &sr, b);
+		DeleteObject(b);
+	}
+	// 目盛り
+	static const int marks[] = { -20, -10, -5, 0, 3 };
+	HGDIOBJ of = SelectObject(hdc, fdisps);
+	SetTextColor(hdc, fldim);
+	for (int i = 0; i < int(sizeof(marks) / sizeof(marks[0])); i++)
+	{
+		char t[8];
+		wsprintf(t, marks[i] > 0 ? "+%d" : "%d", marks[i]);
+		int x = r.left + (marks[i] - meterlow) * w / metersegs;
+		RECT tr = { x - S(20), r.top + barh + S(3), x + S(20), r.bottom };
+		UINT al = DT_CENTER;
+		if (i == 0)
+			tr.left = r.left, tr.right = r.left + S(40), al = DT_LEFT;
+		else if (marks[i] == meterhigh)
+			tr.right = r.right, tr.left = r.right - S(40), al = DT_RIGHT;
+		DrawText(hdc, t, -1, &tr, DT_SINGLELINE | DT_TOP | al | DT_NOPREFIX);
+	}
+	{
+		RECT tr = { r.left + (-15 - meterlow) * w / metersegs - S(20), r.top + barh + S(3), 0, r.bottom };
+		tr.right = tr.left + S(40);
+		DrawText(hdc, "dB", -1, &tr, DT_SINGLELINE | DT_TOP | DT_CENTER | DT_NOPREFIX);
+	}
+	SelectObject(hdc, of);
+}
+
+//	デッキの表示窓: 状態 (STOP・PLAY x8・REC など) とテープの形式、カウンター (今の位置 / 長さ)、レベルメーター
+void TapeWindow::PaintDisplay(HDC hdc)
+{
+	RECT r = rcdisp;
+	if (r.right - r.left < S(60))
+		return;
+	HBRUSH b = CreateSolidBrush(flbg);
+	HPEN pen = CreatePen(PS_SOLID, 1, flframe);
+	HGDIOBJ ob = SelectObject(hdc, b);
+	HGDIOBJ op = SelectObject(hdc, pen);
+	RoundRect(hdc, r.left, r.top, r.right, r.bottom, S(10), S(10));
+	SelectObject(hdc, ob);
+	SelectObject(hdc, op);
+	DeleteObject(b);
+	DeleteObject(pen);
+
+	// 状態の行
+	char state[24];
+	COLORREF sc = fllit;
+	if (!st.open)
+		strcpy(state, "NO TAPE"), sc = fldim;
+	else if (st.recording)
+		strcpy(state, "\x81\x9c REC"), sc = flred;		// ●
+	else if (st.recarm)
+		strcpy(state, "REC STANDBY"), sc = flred;
+	else if (st.motor)
+	{
+		if (st.speed > 1 && !st.wave)
+			wsprintf(state, "PLAY  x%d", st.speed);
+		else
+			strcpy(state, "PLAY");
+	}
+	else
+		strcpy(state, "STOP"), sc = flmid;
+	// テープの形式 (右)
+	char kind[8] = "";
+	if (st.open)
+	{
+		if (st.wave)
+			strcpy(kind, "RAW");
+		else
+		{
+			size_t p = st.file.find_last_of('.');
+			std::string e = p == std::string::npos ? "" : st.file.substr(p + 1);
+			if (e.size() <= 4)
+			{
+				for (size_t i = 0; i < e.size(); i++)
+					kind[i] = char(toupper((unsigned char) e[i]));
+				kind[e.size()] = 0;
+			}
+		}
+	}
+	// カウンター (大きな字) と長さ (小さな字、下の線をそろえて右に)。
+	// 長さが入らなければ、状態の行の右 (形式の代わり) に出す
+	char now[16], len[24], tmp[16];
+	FormatTime(now, st.open ? st.ms : 0);
+	FormatTime(tmp, st.open ? st.length : 0);
+	wsprintf(len, "/ %s", tmp);
+	shownsec = int(st.ms / 1000);
+	TEXTMETRIC tmb, tms;
+	SIZE szb, szs;
+	SelectObject(hdc, fbig);
+	GetTextMetrics(hdc, &tmb);
+	GetTextExtentPoint32(hdc, now, lstrlen(now), &szb);
+	SelectObject(hdc, fdisps);
+	GetTextMetrics(hdc, &tms);
+	GetTextExtentPoint32(hdc, len, lstrlen(len), &szs);
+	RECT cr = rccounter;
+	bool lenfits = cr.left + szb.cx + S(6) + szs.cx <= cr.right;
+
+	SelectObject(hdc, fdisp);
+	SetTextColor(hdc, fldim);
+	if (lenfits)
+		DrawText(hdc, kind, -1, &rcstatus, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+	else
+	{
+		SelectObject(hdc, fdisps);
+		SetTextColor(hdc, st.open ? flmid : flunlit);
+		DrawText(hdc, len, -1, &rcstatus, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+		SelectObject(hdc, fdisp);
+	}
+	SetTextCharacterExtra(hdc, S(1));
+	SetTextColor(hdc, sc);
+	DrawText(hdc, state, -1, &rcstatus, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+	SetTextCharacterExtra(hdc, 0);
+
+	SelectObject(hdc, fbig);
+	SetTextColor(hdc, st.open ? fllit : flunlit);
+	DrawText(hdc, now, -1, &cr, DT_SINGLELINE | DT_TOP | DT_LEFT | DT_NOPREFIX | DT_NOCLIP);
+	if (lenfits)
+	{
+		RECT lr = cr;
+		lr.top = cr.top + tmb.tmAscent - tms.tmAscent;
+		SelectObject(hdc, fdisps);
+		SetTextColor(hdc, st.open ? flmid : flunlit);
+		DrawText(hdc, len, -1, &lr, DT_SINGLELINE | DT_TOP | DT_RIGHT | DT_NOPREFIX | DT_NOCLIP);
+	}
+
+	PaintMeter(hdc);
 }
 
 void TapeWindow::Paint(HDC hdcw)
@@ -959,39 +1459,17 @@ void TapeWindow::Paint(HDC hdcw)
 	FillRect(hdc, &cr, bgbrush);
 	DeleteObject(bgbrush);
 
-	// ファイル名と状態
+	// ファイル名 (状態は表示窓に出す)
 	{
-		char state[32] = "";
-		COLORREF sc = fg;
-		if (st.open)
-		{
-			if (st.recording)
-				strcpy(state, "Recording"), sc = RGB(220, 0, 0);
-			else if (st.recarm)
-				strcpy(state, "Record (standby)"), sc = RGB(220, 0, 0);
-			else if (st.motor)
-			{
-				if (st.speed > 1 && !st.wave)
-					wsprintf(state, "Playing x%d", st.speed);
-				else
-					strcpy(state, "Playing");
-				sc = RGB(0, 150, 0);
-			}
-			else
-				strcpy(state, "Stopped");
-		}
 		RECT r = rcfile;
-		SetTextColor(hdc, sc);
-		SIZE sz = { 0, 0 };
-		GetTextExtentPoint32(hdc, state, strlen(state), &sz);
-		DrawText(hdc, state, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
-		r.right -= sz.cx + S(12);
 		std::string name;
 		if (st.open)
 		{
 			size_t p = st.file.find_last_of("\\/");
 			name = p == std::string::npos ? st.file : st.file.substr(p + 1);
-			if (st.writeprotect)
+			if (st.modified)
+				name += " *";			// 編集を保存していない (M88gn)
+			if (!st.saveinplace)
 				name += "  (read only)";
 		}
 		else
@@ -1000,31 +1478,8 @@ void TapeWindow::Paint(HDC hdcw)
 		DrawText(hdc, name.c_str(), -1, &r, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
 	}
 
-	// カウンター (今の位置 / 長さ)
-	{
-		char now[16], len[24], tmp[16];
-		FormatTime(now, st.open ? st.ms : 0);
-		FormatTime(tmp, st.open ? st.length : 0);
-		wsprintf(len, "/ %s", tmp);
-		shownsec = int(st.ms / 1000);
-		SelectObject(hdc, fbig);
-		TEXTMETRIC tmb;
-		GetTextMetrics(hdc, &tmb);
-		SelectObject(hdc, fnormal);
-		TEXTMETRIC tmn;
-		GetTextMetrics(hdc, &tmn);
-		int top = (rccounter.top + rccounter.bottom - tmb.tmHeight - tmn.tmHeight) / 2;
-		RECT r = { rccounter.left, top, rccounter.right, top + tmb.tmHeight };
-		SelectObject(hdc, fbig);
-		SetTextColor(hdc, st.open ? fg : gray);
-		DrawText(hdc, now, -1, &r, DT_SINGLELINE | DT_TOP | DT_LEFT | DT_NOPREFIX);
-		SelectObject(hdc, fnormal);
-		SetRect(&r, rccounter.left + S(2), top + tmb.tmHeight, rccounter.right, top + tmb.tmHeight + tmn.tmHeight);
-		SetTextColor(hdc, gray);
-		DrawText(hdc, len, -1, &r, DT_SINGLELINE | DT_TOP | DT_LEFT | DT_NOPREFIX);
-	}
-
 	DrawCassette(hdc, rccas);
+	PaintDisplay(hdc);
 
 	// 進み具合のバー (区切りに印)
 	{
@@ -1057,10 +1512,10 @@ void TapeWindow::Paint(HDC hdcw)
 	// ボタン
 	for (int i = 0; i < nitems; i++)
 		PaintButton(hdc, i);
-	SetTextColor(hdc, fg);
-	SelectObject(hdc, fnormal);
-	DrawText(hdc, "Speed", -1, &rcspeedlabel, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
-	DrawText(hdc, "Volume", -1, &rcvollabel, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+	SetTextColor(hdc, gray);
+	SelectObject(hdc, fsmall);
+	DrawText(hdc, "Speed", -1, &rcspeedlabel, DT_SINGLELINE | DT_BOTTOM | DT_LEFT | DT_NOPREFIX);
+	DrawText(hdc, "Volume", -1, &rcvollabel, DT_SINGLELINE | DT_BOTTOM | DT_LEFT | DT_NOPREFIX);
 
 	// 区切りの一覧
 	{
@@ -1131,8 +1586,99 @@ void TapeWindow::Paint(HDC hdcw)
 			SetTextColor(hdc, label == cues[i].label ? tc : (i == cur ? tc : gray));
 			DrawText(hdc, label.c_str(), -1, &c, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
 		}
+		// ドラッグで落とす所 (行の間の線。M88gn)
+		if (dragging && dropslot >= 0)
+		{
+			int y = lr.top + (dropslot - scroll) * rowh;
+			y = Limit(y, lr.bottom - S(2), lr.top);
+			RECT ln = { lr.left, y - S(1), lr.right, y + S(2) };
+			HBRUSH b = CreateSolidBrush(TC(COLOR_HIGHLIGHT));
+			FillRect(hdc, &ln, b);
+			RECT t1 = { lr.left, y - S(4), lr.left + S(3), y + S(5) };
+			FillRect(hdc, &t1, b);
+			RECT t2 = { lr.right - S(3), y - S(4), lr.right, y + S(5) };
+			FillRect(hdc, &t2, b);
+			DeleteObject(b);
+		}
 		SelectClipRgn(hdc, 0);
 		DeleteObject(clip);
+	}
+
+	// 元のテープの欄 (M88gn)
+	{
+		RECT hr = rcsrchdr;
+		SelectObject(hdc, fnormal);
+		std::string t = "From tape:";
+		if (!srcfile.empty())
+		{
+			size_t q = srcfile.find_last_of("\\/");
+			t += " " + (q == std::string::npos ? srcfile : srcfile.substr(q + 1));
+		}
+		else
+			t += "  (open another tape and drag its files to the list above)";
+		RECT tr = { hr.left, hr.top, (rcsrcbtn.left > hr.left ? rcsrcbtn.left : hr.right) - S(6), hr.bottom };
+		SetTextColor(hdc, srcfile.empty() ? gray : fg);
+		DrawText(hdc, t.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+		// Browse... と閉じる (×)
+		for (int k = 0; k < 2; k++)
+		{
+			RECT br = k ? rcsrcclose : rcsrcbtn;
+			if (br.right <= br.left)
+				continue;
+			COLORREF face = TC(COLOR_BTNFACE), hl = TC(COLOR_HIGHLIGHT);
+			HBRUSH b = CreateSolidBrush(hoversrcbtn == k ? Blend(face, hl, 40) : face);
+			HPEN pen = CreatePen(PS_SOLID, 1, hoversrcbtn == k ? hl : TC(COLOR_3DSHADOW));
+			HGDIOBJ ob = SelectObject(hdc, b), op = SelectObject(hdc, pen);
+			RoundRect(hdc, br.left, br.top, br.right, br.bottom, S(6), S(6));
+			SelectObject(hdc, ob), SelectObject(hdc, op);
+			DeleteObject(b), DeleteObject(pen);
+			SetTextColor(hdc, TC(COLOR_BTNTEXT));
+			DrawText(hdc, k ? "x" : "Browse...", -1, &br, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+		}
+		if (rcsrc.bottom > rcsrc.top)
+		{
+			RECT lr = rcsrc;
+			HBRUSH frame = CreateSolidBrush(TC(COLOR_3DSHADOW));
+			FrameRect(hdc, &lr, frame);
+			DeleteObject(frame);
+			InflateRect(&lr, -1, -1);
+			HRGN clip = CreateRectRgnIndirect(&lr);
+			SelectClipRgn(hdc, clip);
+			int numw = S(28), pad = S(6);
+			for (int i = srcscroll; i < int(srcrows.size()); i++)
+			{
+				int y = lr.top + (i - srcscroll) * rowh;
+				if (y >= lr.bottom)
+					break;
+				RECT rr = { lr.left, y, lr.right, y + rowh };
+				bool hot = (dragging && dragkind == 2 && dragrow == i) || (!dragging && srchover == i);
+				if (hot)
+				{
+					HBRUSH b = CreateSolidBrush(Blend(bg, TC(COLOR_HIGHLIGHT), 48));
+					FillRect(hdc, &rr, b);
+					DeleteObject(b);
+				}
+				char buf[16];
+				wsprintf(buf, "%d", i + 1);
+				SelectObject(hdc, fnormal);
+				SetTextColor(hdc, gray);
+				RECT c = { rr.left, y, rr.left + numw, y + rowh };
+				DrawText(hdc, buf, -1, &c, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+				SelectObject(hdc, fsmall);
+				SIZE dsz = { 0, 0 };
+				const std::string& d = srcrows[i].second;
+				GetTextExtentPoint32(hdc, d.c_str(), d.size(), &dsz);
+				SetRect(&c, rr.left, y, rr.right - pad, y + rowh);
+				DrawText(hdc, d.c_str(), -1, &c, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+				SelectObject(hdc, fnormal);
+				std::string label = srcrows[i].first.empty() ? "(no data)" : srcrows[i].first;
+				SetTextColor(hdc, srcrows[i].first.empty() ? gray : fg);
+				SetRect(&c, rr.left + numw + pad, y, rr.right - pad - (dsz.cx ? dsz.cx + S(12) : 0), y + rowh);
+				DrawText(hdc, label.c_str(), -1, &c, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+			}
+			SelectClipRgn(hdc, 0);
+			DeleteObject(clip);
+		}
 	}
 
 	BitBlt(hdcw, 0, 0, cr.right, cr.bottom, hdc, 0, 0, SRCCOPY);
@@ -1169,7 +1715,7 @@ void TapeWindow::PaintDropdown(HDC hdc, int i)
 
 	// 下向きの三角 (右の端)
 	int cy = (r.top + r.bottom) / 2;
-	POINT tri[3] = { { r.right - S(17), cy - S(2) }, { r.right - S(8), cy - S(2) }, { r.right - S(12) - 1, cy + S(3) } };
+	POINT tri[3] = { { r.right - S(14), cy - S(2) }, { r.right - S(7), cy - S(2) }, { r.right - S(10) - 1, cy + S(2) } };
 	COLORREF tc = en ? TC(COLOR_BTNTEXT) : TC(COLOR_GRAYTEXT);
 	HBRUSH tb = CreateSolidBrush(tc);
 	HPEN tp = CreatePen(PS_SOLID, 1, tc);
@@ -1181,10 +1727,14 @@ void TapeWindow::PaintDropdown(HDC hdc, int i)
 	DeleteObject(tb);
 	DeleteObject(tp);
 
-	RECT tr = { r.left + S(8), r.top, r.right - S(20), r.bottom };
-	SelectObject(hdc, fnormal);
+	// 見出し (灰色) と値
+	RECT tr = { r.left + S(7), r.top, r.right - S(16), r.bottom };
+	SelectObject(hdc, fsmall);
+	const char* cap = i == dd_speed ? "Spd" : "Vol";
+	SetTextColor(hdc, TC(COLOR_GRAYTEXT));
+	DrawText(hdc, cap, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
 	SetTextColor(hdc, tc);
-	DrawText(hdc, text, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+	DrawText(hdc, text, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
 }
 
 void TapeWindow::ShowDropdown(int i)
@@ -1391,6 +1941,8 @@ LRESULT TapeWindow::WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
 		if (fnormal) DeleteObject(fnormal), fnormal = 0;
 		if (fbig) DeleteObject(fbig), fbig = 0;
 		if (fsmall) DeleteObject(fsmall), fsmall = 0;
+		if (fdisp) DeleteObject(fdisp), fdisp = 0;
+		if (fdisps) DeleteObject(fdisps), fdisps = 0;
 		hwnd = 0;
 		return 0;
 
@@ -1478,12 +2030,51 @@ LRESULT TapeWindow::WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 
 	case WM_MOUSEWHEEL:
-		Scroll(scroll - (short) HIWORD(wp) / WHEEL_DELTA * 3);
+		{
+			POINT pt = { (short) LOWORD(lp), (short) HIWORD(lp) };
+			ScreenToClient(hw, &pt);
+			if (PtInRect(&rcsrc, pt))		// 元のテープの一覧 (M88gn)
+				ScrollSource(srcscroll - (short) HIWORD(wp) / WHEEL_DELTA * 3);
+			else
+				Scroll(scroll - (short) HIWORD(wp) / WHEEL_DELTA * 3);
+		}
 		return 0;
 
 	case WM_MOUSEMOVE:
+		if (dragkind)
+		{
+			// ドラッグ (M88gn)
+			int x = (short) LOWORD(lp), y = (short) HIWORD(lp);
+			if (!dragging && (abs(x - dragstart.x) > GetSystemMetrics(SM_CXDRAG) || abs(y - dragstart.y) > GetSystemMetrics(SM_CYDRAG)))
+				dragging = true;
+			if (dragging)
+			{
+				POINT pt = { x, y };
+				int slot = PtInRect(&rclist, pt) ? DropSlot(y) : -1;
+				// 一覧の上下の端では送る
+				if (PtInRect(&rclist, pt) && y < rclist.top + rowh / 2)
+					Scroll(scroll - 1);
+				else if (PtInRect(&rclist, pt) && y > rclist.bottom - rowh / 2)
+					Scroll(scroll + 1);
+				if (slot != dropslot)
+				{
+					dropslot = slot;
+					InvalidateRect(hw, 0, false);
+				}
+				SetCursor(LoadCursor(0, slot >= 0 ? IDC_ARROW : IDC_NO));
+			}
+			return 0;
+		}
 		{
 			int x = (short) LOWORD(lp), y = (short) HIWORD(lp);
+			POINT spt = { x, y };
+			int hs = HitSourceRow(x, y);
+			int hsb = PtInRect(&rcsrcbtn, spt) ? 0 : PtInRect(&rcsrcclose, spt) ? 1 : -1;
+			if (hs != srchover || hsb != hoversrcbtn)
+			{
+				srchover = hs, hoversrcbtn = hsb;
+				InvalidateRect(hw, 0, false);
+			}
 			int hb = HitButton(x, y), hr = HitRow(x, y);
 			if (hb != hoverbtn || hr != hoverrow)
 			{
@@ -1504,9 +2095,9 @@ LRESULT TapeWindow::WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
 
 	case WM_MOUSELEAVE:
 		tracking = false;
-		if (hoverbtn >= 0 || hoverrow >= 0)
+		if (hoverbtn >= 0 || hoverrow >= 0 || srchover >= 0 || hoversrcbtn >= 0)
 		{
-			hoverbtn = hoverrow = -1;
+			hoverbtn = hoverrow = srchover = hoversrcbtn = -1;
 			InvalidateRect(hw, 0, false);
 		}
 		return 0;
@@ -1528,13 +2119,53 @@ LRESULT TapeWindow::WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
 				InvalidateRect(hw, 0, false);
 				return 0;
 			}
+			// 元のテープの欄 (M88gn)
+			POINT pt = { x, y };
+			if (PtInRect(&rcsrcbtn, pt))
+			{
+				OpenSource();
+				return 0;
+			}
+			if (PtInRect(&rcsrcclose, pt))
+			{
+				CloseSource();
+				return 0;
+			}
+			int sr = HitSourceRow(x, y);
 			int r = HitRow(x, y);
+			if (sr >= 0 || (r >= 0 && st.canedit && !st.wave))
+			{
+				// ドラッグを始めるかもしれない (動かさずに離したら、上の一覧なら頭出し)
+				dragkind = sr >= 0 ? 2 : 1;
+				dragrow = sr >= 0 ? sr : r;
+				dragging = false;
+				dropslot = -1;
+				dragstart = pt;
+				SetCapture(hw);
+				return 0;
+			}
 			if (r >= 0)
 				CueRow(r);
 		}
 		return 0;
 
+	case WM_RBUTTONUP:
+		{
+			// 一覧の右クリック: テープの編集 (M88gn)
+			POINT pt = { (short) LOWORD(lp), (short) HIWORD(lp) };
+			if (PtInRect(&rclist, pt))
+				ShowRowMenu(HitRow(pt.x, pt.y));
+			else if (PtInRect(&rcsrc, pt) || PtInRect(&rcsrchdr, pt))
+				ShowSourceMenu(HitSourceRow(pt.x, pt.y));
+		}
+		return 0;
+
 	case WM_LBUTTONUP:
+		if (dragkind)
+		{
+			EndDrag(true, (short) LOWORD(lp), (short) HIWORD(lp));
+			return 0;
+		}
 		if (pressbtn >= 0)
 		{
 			int b = pressbtn;
@@ -1547,6 +2178,8 @@ LRESULT TapeWindow::WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 
 	case WM_CAPTURECHANGED:
+		if (dragkind && (HWND) lp != hw)
+			EndDrag(false, 0, 0);
 		if (pressbtn >= 0)
 		{
 			pressbtn = -1;

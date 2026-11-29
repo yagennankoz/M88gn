@@ -51,6 +51,7 @@ WinDrawD3D11::WinDrawD3D11()
 	rectex = 0, recrtv = 0, recstaging = 0;
 	recw = rech = 0;
 	lastbs = 1;
+	preview = false;
 	crtmask = 0;
 	crtsharp = 1;
 	crtbright = 1;
@@ -394,7 +395,7 @@ void WinDrawD3D11::DrawScreen(const RECT& _rect, bool refresh)
 		if (fabsf(lumnow - (eff < 1 ? eff : 1)) > 0.0005f)
 			needrender = true;
 	}
-	if (videorecorder.IsWaitingFirstFrame())
+	if (!preview && videorecorder.IsWaitingFirstFrame())
 		needrender = true;		// ˜^‰æ‚ðŽn‚ß‚½: Å‰‚ÌŠG‚ðì‚é (M88gn)
 	if (!valid && !palchanged && !needrender)
 		return;
@@ -568,7 +569,7 @@ void WinDrawD3D11::Render(int mode)
 	HRESULT hr = swapchain->Present(0, 0);
 	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
 		devicelost = true;
-	if (videorecorder.IsActive())
+	if (!preview && videorecorder.IsActive())
 		RecordFrame(ow, oh);
 }
 

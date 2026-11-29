@@ -115,6 +115,7 @@ private:
 	MemoryBus* bus;
 	MemoryViewer::Type a0;
 	MemoryViewer::Type a6;
+	MemoryViewer::Type a8;		// 8000-BFFF (N80 ÉÇÅ[ÉhÇÃ GVRAMÅBM88gn)
 	MemoryViewer::Type ac;
 	MemoryViewer::Type af;
 	bool autobank;

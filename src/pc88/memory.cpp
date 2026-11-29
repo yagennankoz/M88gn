@@ -985,6 +985,29 @@ uint MEMCALL Memory::RdALU(void* inst, uint addr)
 	return ~(q.byte[0] | q.byte[1] | q.byte[2]) & 0xff;
 }
 
+// ----------------------------------------------------------------------------
+//	電源の入れ直し (M88gn): メモリを起動時 (InitMemory) と同じ値にする。
+//	拡張 RAM は起動時に 0 で作るので 0 に。この後にリセットする
+//
+void Memory::PowerOn()
+{
+	SetRAMPattern(ram, 0x10000);
+	ram[0xff33] = 0;		// PACMAN 対策 (InitMemory と同じ)
+	memset(gvram, 0, sizeof(quadbyte) * 0x4000);
+	memset(tvram, 0, 0x1000);
+	if (eram)
+		memset(eram, 0, 0x8000 * erambanks);
+}
+
+// RdALU と同じ値を返すが、ALU の比較データ (alureg) は変えない (M88gn)。
+// デバッガがメモリを読んでも、その後の ALU の書き込みの結果が変わらないように
+uint Memory::PeekALU(uint addr)
+{
+	quadbyte q;
+	q.pack = gvram[addr & 0x3fff].pack ^ aluread.pack;
+	return ~(q.byte[0] | q.byte[1] | q.byte[2]) & 0xff;
+}
+
 void MEMCALL Memory::WrALUSet(void* inst, uint addr, uint data)
 {
 	Memory* m = STATIC_CAST(Memory*, inst);

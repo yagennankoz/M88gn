@@ -47,6 +47,9 @@ public:
 	void IOCALL Reset(uint=0, uint=0);
 	bool UpdatePalette(Draw* draw);
 	bool Is400Line() const { return line400 && !n80mode; }
+	// 描画の走査線の本数 (M88gn)。15kHz のモニターは 200 ラインの画面を 200 本で走査する (偶数ラインの設定は走査線の
+	// フィルターでは効かない)。24kHz のモニターは 200 ラインの画面も 400 本で走査する (偶数ラインを描かなければ 1 本置きに黒)
+	int ScanLines() const { return (!Is400Line() && fv15k) ? 200 : 400; }
 
 	// デバッガの Video の窓用 (M88gn)。パレットは 0～7 の 3 ビットの値
 	struct DebugInfo

@@ -38,7 +38,9 @@ public:
 	bool Cleanup();
 
 	void Reset();
+	void PowerCycle();				// 電源の入れ直し (メモリを起動時の値にしてリセット。M88gn)
 	void ApplyConfig(PC8801::Config* config);
+	int GetBasicMode() { return config.basicmode; }	// M88gn (テープの中身の BASIC の表を選ぶ)
 	
 	
 	bool SaveShapshot(const char* filename);
@@ -68,6 +70,7 @@ public:
 	void StepOver(PC8801::Debugger::CpuTarget cpu);
 	// 呼び出し元に戻ったところで止める。[SP] が戻り番地に見えなければ何もせず false
 	bool StepOut(PC8801::Debugger::CpuTarget cpu);
+	void RunTo(PC8801::Debugger::CpuTarget cpu, uint addr);	// その番地に着くまで動かす (API。M88gn)
 
 private:
 	void ResumeForStep();

@@ -43,6 +43,8 @@ namespace
 		SetDlgItemText(hdlg, IDC_BP_ADDR, buf);
 		wsprintf(buf, "%.4X", hi);
 		SetDlgItemText(hdlg, IDC_PATBP_END, buf);
+		AddAddrTip(hdlg, IDC_BP_ADDR);		// 番地か <ラベル> の説明 (M88gn)
+		AddAddrTip(hdlg, IDC_PATBP_END);		// 番地か <ラベル> の説明 (M88gn)
 	}
 
 	// 選んでいるバンクの番地の範囲

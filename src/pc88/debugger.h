@@ -43,6 +43,7 @@ public:
 		brk_ioread,			// I/O ポートの IN (M88gn)
 		brk_iowrite,		// I/O ポートの OUT (M88gn)
 		brk_pattern,		// 書き込みでパターンが揃った (M88gn)。addr は揃った所の先頭
+		brk_frame,			// API の指定のフレームになった (M88gn)
 	};
 
 	enum CpuTarget { cpu_main = 0, cpu_sub = 1 };
@@ -72,6 +73,11 @@ public:
 		uint8 patbank;		// 見るメモリ (MemoryViewer::Type。メインの CPU のとき)
 		uint8 patflags;		// pat_hex・pat_nocase
 		uint8 pat[64];
+		// バンクの条件 (M88gn)。usebank なら、bank (Memory の mRAM・mG0 など = MemoryViewer::Type) への
+		// 読み書き・実行のときだけ止まる。メインの CPU だけ。ALU を通した読み書きは、どの GVRAM でも止める
+		bool  usebank;
+		uint8 bank;
+		uint  id;			// 消えない番号 (M88gn。API の ID。AddBreakPoint が付ける。0 は付ける前)
 
 		BreakPoint() { memset(this, 0, sizeof(*this)); }
 	};
@@ -85,6 +91,7 @@ public:
 		uint8  cpu;			// cpu_main (メイン→サブ) / cpu_sub (サブ→メイン)
 		uint8  port;		// fc-ff
 		uint8  data;
+		unsigned __int64 cycle;	// リセットからのメインの CPU のクロック数 (API。M88gn)
 	};
 
 	// ウォッチエントリ1件。※ MemoryMonitor::SetWatch (R/Wアクセスの色付け表示。
@@ -96,6 +103,7 @@ public:
 		uint8 cpu;			// cpu_main / cpu_sub
 		uint8 bank;			// 見るメモリ (MemoryViewer::Type の値。メインの CPU のとき。M88gn)
 		char  label[32];
+		uint  id;			// 消えない番号 (API。AddWatch が付ける。M88gn)
 	};
 
 	// バックトレース1件。depth は CALL/RET から推定した呼び出し深さの目安
@@ -129,7 +137,8 @@ public:
 	// --- ブレークポイント管理(すべて WinCore::Lock() の中で呼ぶこと) ---
 	int  GetBreakPointCount() const { return int(bplist.size()); }
 	bool GetBreakPoint(int index, BreakPoint* bp) const;
-	int  AddBreakPoint(const BreakPoint& bp);			// index を返す。重複(同一範囲)は統合
+	int  AddBreakPoint(const BreakPoint& bp, bool merge = true);	// index を返す。merge なら重複(同一範囲)は統合
+	int  FindBreakPointById(uint id) const;			// 消えない番号から一覧の番号 (無ければ -1。M88gn)
 	bool SetBreakPoint(int index, const BreakPoint& bp);
 	bool DeleteBreakPoint(int index);
 	void DeleteAllBreakPoints();
@@ -139,7 +148,8 @@ public:
 	// --- ウォッチ(すべて WinCore::Lock() の中で呼ぶこと) ---
 	int  GetWatchCount() const { return int(watchlist.size()); }
 	bool GetWatch(int index, WatchEntry* w) const;
-	int  AddWatch(const WatchEntry& w);				// index を返す
+	int  AddWatch(const WatchEntry& w);
+	int  FindWatchById(uint id) const;			// 消えない番号から一覧の番号 (M88gn)				// index を返す
 	bool SetWatch(int index, const WatchEntry& w);
 	bool DeleteWatch(int index);
 	void DeleteAllWatches();
@@ -182,6 +192,7 @@ public:
 	void SetSubLogHandshake(bool h);		// FE・FF (ハンドシェイク) も記録するか
 	bool IsSubLogHandshake() const { return subloghs; }
 	void ClearSubLog() { subloghead = sublogcount = 0; }
+	unsigned __int64 GetSubLogSeq() const { return sublogseq; }	// これまでに記録した数 (消しても戻らない。API。M88gn)
 	int  GetSubLogCount() const { return sublogcount; }
 	bool GetSubLogEntry(int index, SubLogEntry* e) const;	// index: 0 が最も古い
 
@@ -201,7 +212,9 @@ public:
 	// 止めたときの詳しい情報 (M88gn。ステータスバー・ステータスの窓に出す)
 	int  GetBreakIndex() const { return breakindex; }	// 止めたブレークポイントの番号 (-1: ステップなど)
 	int  GetBreakData() const { return breakdata; }		// 読み書きした値 (-1: 無い・分からない)
-	uint GetBreakPC() const { return breakpc; }			// 読み書きした命令の番地 (実行・ステップなら止まった番地)	// パターンのブレークで揃ったバイト数 (M88gn)
+	uint GetBreakPC() const { return breakpc; }
+	int  GetBreakBank() const { return breakbank; }		// 読み書き・実行したメモリのバンク (Memory の mRAM など。-1: 無い・サブ CPU。M88gn)
+	uint GetBreakId() const { return breakid; }			// 止めたブレークポイントの消えない番号 (0: 無い。M88gn)			// 読み書きした命令の番地 (実行・ステップなら止まった番地)	// パターンのブレークで揃ったバイト数 (M88gn)
 	void ClearBreak();
 
 	// ブレークポイント判定を一時的に止める(Sequencer::ExecOne 専用)。
@@ -266,6 +279,10 @@ private:
 	void DoMemWrite(CpuTarget cpu, uint addr, uint data);
 	// パターンのブレーク (M88gn)。バンクの 1 バイトを読む (読めない所は -1)
 	int  PatRead(CpuTarget cpu, uint bank, uint addr);
+public:
+	uint PeekCpu(CpuTarget cpu, uint addr);
+	void PokeCpu(CpuTarget cpu, uint addr, uint data);	// CPU が書くときと同じ所へ書く (ブレークポイントには掛からない。API。M88gn)	// CPU から見たメモリを、状態を変えずに読む (条件式・API。M88gn)
+private:
 	bool PatHit(const BreakPoint& bp, CpuTarget cpu, uint addr, int oldv, int newv, uint* start);
 
 	// I/O ポートのブレーク・通信のログ (M88gn)。IOBus のポートに、本物の装置と並べてつなぐ
@@ -357,6 +374,12 @@ private:
 	int           breakindex;
 	int           breakdata;
 	uint          breakpc;
+	int           breakbank;		// M88gn
+	uint          breakid;
+	uint          nextbpid;
+	uint          nextwatchid;			// 次に付ける消えない番号
+	int  MemBank(CpuTarget cpu, uint addr, bool write);		// その番地を読み書きするときのバンク (サブ CPU は -1)
+	bool BankMatch(const BreakPoint& bp, int bank);
 
 	volatile bool suppressbreak;
 
@@ -392,6 +415,7 @@ private:
 	SubLogEntry* sublogbuf;
 	int      subloghead;
 	int      sublogcount;
+	unsigned __int64 sublogseq;
 
 	// --- バックトレース ---
 	// 件数可変のリングバッファ(既定1000。SetTraceCapacity で作り直す)。

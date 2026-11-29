@@ -11,6 +11,7 @@
 
 #include "headers.h"
 #include "resource.h"
+#include "apiserver.h"
 #include "statmon.h"
 #include "status.h"
 #include "patbp.h"
@@ -26,6 +27,8 @@ StatusMonitor::StatusMonitor()
 : core(0), hasstop(false), reason(0), cpu(0), addr(0), len(0), data(-1), pc(0),
   index(-1), viewno(-1), hasbp(false), pc1(0), pc2(0)
 {
+	apiserver = 0;
+	apienabled = 0;
 	lap[0] = 0;
 	brief[0] = 0;
 }
@@ -103,6 +106,7 @@ void StatusMonitor::CaptureStop(char* out, int size, const char* laptext)
 	case Debugger::brk_iowrite:	wsprintf(brief, "%s%sOUT %.2X %sby %s", c, no, addr, d, pt); break;
 	case Debugger::brk_pattern:	wsprintf(brief, "%s%spattern %s-%.4X by %s", c, no, at, (addr + Max(int(len), 1) - 1) & 0xffff, pt); break;
 	case Debugger::brk_step:	wsprintf(brief, "%sStep", c); break;
+	case Debugger::brk_frame:	lstrcpy(brief, "Frame (API)"); break;
 	default:					lstrcpy(brief, "Pause"); break;
 	}
 	lstrcpyn(out, brief, size);
@@ -191,6 +195,7 @@ void StatusMonitor::UpdateText()
 		case Debugger::brk_iowrite:	Putf("%sOUT (%s)\n", no, c); break;
 		case Debugger::brk_pattern:	Putf("%spattern completed by a write (%s)\n", no, c); break;
 		case Debugger::brk_step:	Putf("step (%s)\n", c); break;
+		case Debugger::brk_frame:	Puts("frame count reached (API)\n"); break;
 		default:					Puts("Pause\n"); break;
 		}
 
@@ -236,6 +241,23 @@ void StatusMonitor::UpdateText()
 	// ステータスバーと同じ知らせとランプ
 	char msg[128];
 	statusdisplay.GetText(msg, sizeof(msg));
+	// 窓の字は 1 字ずつ桁に置くので、2 バイトの字 (日本語) は、モニターのフォントが日本語でなければ化ける (M88gn)。
+	// そのときは ? にする (録音・録画の知らせのパスなど)
+	if (GetFontCharset() != SHIFTJIS_CHARSET)
+	{
+		for (int i = 0; msg[i]; i++)
+		{
+			uint8 c = uint8(msg[i]);
+			if ((c >= 0x81 && c <= 0x9f) || (c >= 0xe0 && c <= 0xfc))
+			{
+				msg[i] = '?';
+				if (msg[i + 1])
+				{
+					memmove(&msg[i + 1], &msg[i + 2], strlen(&msg[i + 2]) + 1);
+				}
+			}
+		}
+	}
 	SetTxCol(lab); Puts("Status bar   : "); SetTxCol(val); Putf("%s\n", msg);
 	char perf[64];
 	statusdisplay.GetPerf(perf, sizeof(perf));
@@ -258,4 +280,34 @@ void StatusMonitor::UpdateText()
 		Puts((l[2] & 1) ? "busy" : "-");
 	}
 	Puts("\n");
+
+	// API の待ち受け (M88gn。Tools → API server... と同じ情報)
+	if (apiserver)
+	{
+		ApiServer::Status st = apiserver->GetStatus();
+		SetTxCol(lab); Puts("API          : ");
+		if (st.listening)
+		{
+			SetTxCol(RGB(0, 0xff, 0x80));
+			Putf("http://127.0.0.1:%d/v1", st.port);
+			SetTxCol(val);
+			Putf("  requests %u  connections %d", st.requests, st.clients);
+			if (!st.last.empty())
+			{
+				SetTxCol(lab); Puts("\n               last: ");	// 長いので次の行に
+				SetTxCol(val); Putf("%s (%us ago)", st.last.c_str(), unsigned((GetTickCount() - st.lasttime) / 1000));
+			}
+		}
+		else if (!st.error.empty())
+		{
+			SetTxCol(RGB(0xff, 0x60, 0x60));
+			Putf("not listening: %s", st.error.c_str());
+		}
+		else
+		{
+			SetTxCol(RGB(0x70, 0x70, 0x70));
+			Puts(apienabled && *apienabled ? "not listening" : "disabled (Tools > API server...)");
+		}
+		Puts("\n");
+	}
 }

@@ -79,6 +79,9 @@ private:
 	};
 
 	bool InitMemory();
+public:
+	void PowerOn();			// “dŒ¹‚Ì“ü‚ê’¼‚µ (M88gn): RAM ‚ð‹N“®Žž‚Ì’l‚É
+private:
 	bool LoadROM();
 	void PatchROM();
 	void SetRAMPattern(uint8* ram, uint length);

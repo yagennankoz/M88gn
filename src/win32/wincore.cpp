@@ -113,6 +113,15 @@ void WinCore::Reset()
 	PC88::Reset();
 }
 
+void WinCore::PowerCycle()
+{
+	LockObj lock(this);
+	GetDebugger()->CancelStep();
+	GetDebugger()->ClearBreak();
+	PC88::PowerOnMemory();
+	PC88::Reset();
+}
+
 // ---------------------------------------------------------------------------
 //	デバッガ: 一時停止/再開 (M88am から)
 //
@@ -186,6 +195,18 @@ bool WinCore::StepOut(PC8801::Debugger::CpuTarget cpu)
 	GetDebugger()->RequestStepOver(cpu, retaddr, (sp + 2) & 0xffff);
 	ResumeForStep();
 	return true;
+}
+
+// その番地に着くまで動かす (M88gn。API の /run-to)。Step Over と同じ仕組み (着いたら brk_step で止まる)。
+// SP の条件は付けない (どの深さでも、その番地に着いたら止める)。動いている間でも使える
+void WinCore::RunTo(PC8801::Debugger::CpuTarget cpu, uint addr)
+{
+	{
+		LockObj lock(this);
+		GetDebugger()->RequestStepOver(cpu, addr & 0xffff, 0);
+	}
+	if (IsStopped())
+		ResumeForStep();
 }
 
 // ---------------------------------------------------------------------------

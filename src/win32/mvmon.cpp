@@ -42,6 +42,7 @@ bool MemViewMonitor::Init(LPCTSTR tmpl, PC88* pc88, const char* inisection,
 	
 	a0 = MemoryViewer::mainram;
 	a6 = MemoryViewer::n88rom;
+	a8 = MemoryViewer::mainram;
 	ac = MemoryViewer::mainram;
 	af = MemoryViewer::tvram;
 	
@@ -68,6 +69,7 @@ BOOL MemViewMonitor::DlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 		case IDM_MEM_0_ERAM0: case IDM_MEM_0_ERAM1: case IDM_MEM_0_ERAM2: case IDM_MEM_0_ERAM3:
 		case IDM_MEM_6_N88: case IDM_MEM_6_E0: case IDM_MEM_6_E1: case IDM_MEM_6_E2: case IDM_MEM_6_E3:
 		case IDM_MEM_F_RAM: case IDM_MEM_F_TVRAM:
+		case IDM_MEM_8_RAM: case IDM_MEM_8_GV0: case IDM_MEM_8_GV1: case IDM_MEM_8_GV2:
 		case IDM_MEM_0_N80: case IDM_MEM_0_N80SR: case IDM_MEM_6_N80SR: case IDM_MEM_6_N80SR1:
 			autobank = false;
 			break;
@@ -100,6 +102,10 @@ BOOL MemViewMonitor::DlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 		case IDM_MEM_F_RAM:	af = MemoryViewer::mainram;	SetBank(); break;
 		case IDM_MEM_F_TVRAM:af= MemoryViewer::tvram;	SetBank(); break;
 		case IDM_MEM_C_RAM:	ac = MemoryViewer::mainram;	SetBank(); break;
+		case IDM_MEM_8_RAM:	a8 = MemoryViewer::mainram;	SetBank(); break;	// N80 モードの 8000-BFFF (M88gn)
+		case IDM_MEM_8_GV0:	a8 = MemoryViewer::gvram0;	SetBank(); break;
+		case IDM_MEM_8_GV1:	a8 = MemoryViewer::gvram1;	SetBank(); break;
+		case IDM_MEM_8_GV2:	a8 = MemoryViewer::gvram2;	SetBank(); break;
 		case IDM_MEM_C_GV0:	ac = MemoryViewer::gvram0;	SetBank(); break;
 		case IDM_MEM_C_GV1:	ac = MemoryViewer::gvram1;	SetBank(); break;
 		case IDM_MEM_C_GV2:	ac = MemoryViewer::gvram2;	SetBank(); break;
@@ -148,6 +154,17 @@ BOOL MemViewMonitor::DlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 			CheckMenuItem(hmenu, IDM_MEM_F_RAM, (af == MemoryViewer::mainram) ? MF_CHECKED : MF_UNCHECKED);
 			CheckMenuItem(hmenu, IDM_MEM_F_TVRAM,(af== MemoryViewer::tvram  ) ? MF_CHECKED : MF_UNCHECKED);
 			CheckMenuItem(hmenu, IDM_MEM_C_RAM, (ac == MemoryViewer::mainram) ? MF_CHECKED : MF_UNCHECKED);
+			// 8000-BFFF (N80 モードの GVRAM。M88gn): N80 でなければ GVRAM は灰色、mkII (SR でない) は 1 面だけ
+			{
+				bool n80 = mem1 && mem1->IsN80Mode(), sr = mem1 && mem1->IsN80SRMode();
+				CheckMenuItem(hmenu, IDM_MEM_8_RAM, (a8 == MemoryViewer::mainram) ? MF_CHECKED : MF_UNCHECKED);
+				CheckMenuItem(hmenu, IDM_MEM_8_GV0, (a8 == MemoryViewer::gvram0) ? MF_CHECKED : MF_UNCHECKED);
+				CheckMenuItem(hmenu, IDM_MEM_8_GV1, (a8 == MemoryViewer::gvram1) ? MF_CHECKED : MF_UNCHECKED);
+				CheckMenuItem(hmenu, IDM_MEM_8_GV2, (a8 == MemoryViewer::gvram2) ? MF_CHECKED : MF_UNCHECKED);
+				EnableMenuItem(hmenu, IDM_MEM_8_GV0, n80 ? MF_ENABLED : MF_GRAYED);
+				EnableMenuItem(hmenu, IDM_MEM_8_GV1, sr ? MF_ENABLED : MF_GRAYED);
+				EnableMenuItem(hmenu, IDM_MEM_8_GV2, sr ? MF_ENABLED : MF_GRAYED);
+			}
 			CheckMenuItem(hmenu, IDM_MEM_C_GV0, (ac == MemoryViewer::gvram0 ) ? MF_CHECKED : MF_UNCHECKED);
 			CheckMenuItem(hmenu, IDM_MEM_C_GV1, (ac == MemoryViewer::gvram1 ) ? MF_CHECKED : MF_UNCHECKED);
 			CheckMenuItem(hmenu, IDM_MEM_C_GV2, (ac == MemoryViewer::gvram2 ) ? MF_CHECKED : MF_UNCHECKED);
@@ -210,10 +227,18 @@ bool MemViewMonitor::AutoBank()
 	if (ac == MemoryViewer::mainram)
 		nf = mem1->GetRdBank(0xf000) == Memory::mTV ? MemoryViewer::tvram : MemoryViewer::mainram;
 
-	if (n0 == a0 && n6 == a6 && nf == af)
+	// 8000-BFFF: N80 モードで GVRAM を出していればその面 (ALU のモードは読むと値が変わるので RAM のまま。M88gn)
+	MemoryViewer::Type n8 = MemoryViewer::mainram;
+	if (mem1->IsN80Mode())
+	{
+		uint b8 = mem1->GetRdBank(0x8000);
+		if (b8 >= Memory::mG0 && b8 <= Memory::mG0 + 2)
+			n8 = MemoryViewer::Type(MemoryViewer::gvram0 + (b8 - Memory::mG0));
+	}
+	if (n0 == a0 && n6 == a6 && nf == af && n8 == a8)
 		return false;
-	a0 = n0, a6 = n6, af = nf;
-	mv.SelectBank(a0, GetShown6(), MemoryViewer::mainram, ac, af);
+	a0 = n0, a6 = n6, af = nf, a8 = n8;
+	mv.SelectBank(a0, GetShown6(), a8, ac, af);
 	return true;
 }
 
@@ -262,7 +287,10 @@ void MemViewMonitor::ShowAddressIn(uint addr, bool sub, int bank, uint len, HINS
 			a0 = MemoryViewer::n80srrom, a6 = t;
 			break;
 		case MemoryViewer::gvram0: case MemoryViewer::gvram1: case MemoryViewer::gvram2:
-			ac = t;
+			if (addr >= 0x8000 && addr < 0xc000)
+				a8 = t;			// N80 モードの GVRAM
+			else
+				ac = t;
 			break;
 		case MemoryViewer::tvram:
 			ac = MemoryViewer::mainram, af = t;
@@ -270,6 +298,8 @@ void MemViewMonitor::ShowAddressIn(uint addr, bool sub, int bank, uint len, HINS
 		case MemoryViewer::mainram:
 			if (addr < 0x8000)
 				a0 = t;
+			else if (addr < 0xc000)
+				a8 = t;
 			else if (addr >= 0xc000)
 			{
 				ac = t;
@@ -280,7 +310,7 @@ void MemViewMonitor::ShowAddressIn(uint addr, bool sub, int bank, uint len, HINS
 		default:
 			break;
 		}
-		mv.SelectBank(a0, GetShown6(), MemoryViewer::mainram, ac, af);
+		mv.SelectBank(a0, GetShown6(), a8, ac, af);
 	}
 	SetJumpMark(addr, len);
 	JumpTo(addr);
@@ -308,7 +338,7 @@ int MemViewMonitor::ShownBankAt(uint addr)
 	if (addr < 0x8000)
 		return GetShown6();
 	if (addr < 0xc000)
-		return MemoryViewer::mainram;
+		return a8;
 	if (ac == MemoryViewer::gvram0 || ac == MemoryViewer::gvram1 || ac == MemoryViewer::gvram2)
 		return ac;
 	if (addr < 0xf000)
@@ -321,7 +351,7 @@ int MemViewMonitor::ShownBankAt(uint addr)
 //
 void MemViewMonitor::SetBank()
 {
-	mv.SelectBank(a0, GetShown6(), MemoryViewer::mainram, ac, af);
+	mv.SelectBank(a0, GetShown6(), a8, ac, af);
 	Update();
 }
 
@@ -364,6 +394,7 @@ BOOL MemViewMonitor::GotoDlgProc(HWND hdlg, UINT msg, WPARAM wp, LPARAM lp)
 	{
 	case WM_INITDIALOG:
 		SetFocus(GetDlgItem(hdlg, IDC_ADDR_GOTO_EDIT));
+		AddAddrTip(hdlg, IDC_ADDR_GOTO_EDIT);		// 番地か <ラベル> の説明 (M88gn)
 		return 0;
 
 	case WM_COMMAND:

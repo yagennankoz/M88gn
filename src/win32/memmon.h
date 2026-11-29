@@ -84,12 +84,15 @@ private:
 public:
 	void SetCodeMonitor(class CodeMonitor* c) { codemon = c; }
 private:					// 1 = ウォッチ、2 = ブレークポイント (両方なら 3)
-	int FindMemBreak(uint addr, bool write);	// addr を含む読み (書き) のブレークポイントの番号 (-1 なら無し)
-	void ToggleMemBreak(uint addr, bool write);
+	enum { brk_read = 0, brk_write = 1, brk_exec = 2 };	// ダンプの右クリックのブレークポイントの種類 (bool の false/true と同じ並び)
+	int FindMemBreak(uint addr, int kind);	// addr を含む読み (書き・実行) のブレークポイントの番号 (-1 なら無い)
+	void ToggleMemBreak(uint addr, int kind);
 
 	// 範囲の保存・読み込み (M88gn)
 	bool SaveRange();
 	bool LoadRange();
+	bool SaveToTape(bool basic);			// メモリの範囲 (マシン語) か BASIC のプログラムをテープの最後に足す (M88gn)
+	const char* rangetitle;				// 範囲の窓の題 (0 なら Save Range / Load Range)
 	bool AskRange(bool load);				// 番地の範囲を聞く (load なら始まりだけ)
 	BOOL RDlgProc(HWND, UINT, WPARAM, LPARAM);
 	static BOOL CALLBACK RDlgProcGate(HWND, UINT, WPARAM, LPARAM);
