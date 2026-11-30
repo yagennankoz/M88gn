@@ -127,6 +127,8 @@ BEGIN
     END
     POPUP "&Screen"
     BEGIN
+        MENUITEM "Screen se&ttings...",         IDM_SCREENCFG
+        MENUITEM SEPARATOR
         MENUITEM "&Full screen\tAlt+Enter",    IDM_TOGGLEDISPLAY
         POPUP "&Hide menu bar"
         BEGIN
@@ -159,7 +161,6 @@ BEGIN
             MENUITEM "24kHz - draw &even lines",   IDM_MONITOR_24K_EVEN
         END
         MENUITEM SEPARATOR
-        MENUITEM "Screen se&ttings...",         IDM_SCREENCFG
         POPUP "&Display"
         BEGIN
             MENUITEM "&Direct (no filter)",         IDM_CRTDIRECT

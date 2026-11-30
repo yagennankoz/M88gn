@@ -499,7 +499,8 @@ void WinUI::ApiOnStop()
 	if (broken && (r == Debugger::brk_memread || r == Debugger::brk_memwrite || r == Debugger::brk_pattern || r == Debugger::brk_exec)
 		&& dbg->GetBreakBank() >= 0)
 		w.Key("space").Str(BankApiName(dbg->GetBreakBank()));
-	if (broken && dbg->GetBreakData() >= 0 && r != Debugger::brk_exec)
+	// ROM から読んだ値は出さない (M88gn)
+	if (broken && dbg->GetBreakData() >= 0 && r != Debugger::brk_exec && !(r == Debugger::brk_memread && ApiIsRom(cpu, addr)))
 		w.Key("value").Int(dbg->GetBreakData() & 0xff);
 	w.Key("pc").Int(broken ? dbg->GetBreakPC() & 0xffff : addr);
 	w.Key("cycle").UInt(cycle);
@@ -1069,13 +1070,22 @@ void WinUI::ApiTrace(ApiCall* call)
 			if (!dbg->GetTraceEntry(i, &e))
 				continue;
 			char text[128];
-			diag[e.cpu & 1].Disassemble(e.pc, text);
+			uint next = diag[e.cpu & 1].Disassemble(e.pc, text);
 			int tl = lstrlen(text);
 			while (tl > 0 && text[tl - 1] == ' ')
 				text[--tl] = 0;
+			// ROM の命令は出さない (M88gn。今の割り当てで決める)
+			bool rom = false;
+			for (int k = 0; k < Max(1, Min(int(next) - int(e.pc), 4)); k++)
+				if (ApiIsRom(e.cpu & 1, e.pc + k))
+					rom = true;
 			const Z80Reg& r = e.reg;
 			w.BeginObject().Key("cpu").Str(e.cpu ? "sub" : "main").Key("pc").Int(e.pc).Key("sp").Int(e.sp)
-			 .Key("depth").Int(e.depth).Key("text").Str(SjisToUtf8(text));
+			 .Key("depth").Int(e.depth);
+			if (rom)
+				w.Key("text").Null().Key("rom").Bool(true);
+			else
+				w.Key("text").Str(SjisToUtf8(text));
 			w.Key("registers").BeginObject()
 			 .Key("af").Int(r.r.w.af & 0xffff)		// 記録のときに Z80 の並び (GetAFSync) にしてある
 			 .Key("bc").Int(r.r.w.bc & 0xffff).Key("de").Int(r.r.w.de & 0xffff).Key("hl").Int(r.r.w.hl & 0xffff)

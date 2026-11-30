@@ -117,7 +117,7 @@ api.yamlを返します（`servers`のポートは、そのときの設定）。
 | `access` | `exec`・`read`・`write`・`in`・`out`・`pattern`・`step`・`frame`・`manual` |
 | `addr` | 実行・読み書きした番地（I/Oはポート、パターンは揃った所の先頭） |
 | `space` | 実行・読み書きしたメモリ（`ram`・`gvram1`など、ALUを通したものは`alu`）。メインCPUのメモリのときだけ |
-| `value` | 読み書きした値（実行・INでは無い） |
+| `value` | 読み書きした値（実行・INと、ROMから読んだときは無い） |
 | `pc` | その命令の番地 |
 | `cycle` | 止まったときのクロック数 |
 | `cycles_since_last_break` | 前に止まってからのクロック数 |
@@ -222,6 +222,8 @@ POSTの本文は`mode`か`multiplier`のどちらか（両方あれば`multiplie
 
 読んでもエミュレーションの状態は変わりません（`space=cpu`でALUのモードのGVRAMの窓を読んでも、ALUの比較データは変わりません）。
 
+**ROMの中身は読めません。** ROMのspace（`n88rom`・`nrom`・`n80rom`・`n80srrom`・`n88e0`〜`n88e3`・`n80sr1`・`subrom`）は`403 rom_protected`です。`space=cpu`でも、CPUがROMを見ている番地（メインCPUは今のバンクで決まる。サブCPUは0000〜3FFF）は読めません。ROMのspaceの名前は、ブレークポイント・ウォッチ・ラベルのバンクの指定には使えます。
+
 ### GET /memory
 
 `/memory?space=ram&addr=0xC000&len=256&format=hex`
@@ -237,6 +239,7 @@ POSTの本文は`mode`か`multiplier`のどちらか（両方あれば`multiplie
 * `bin`はバイトの並びを返します。ヘッダー`X-Cpu`・`X-Space`・`X-Addr`（先頭の番地、10進）が付きます。
 * `hex`は`{"cpu":"main","space":"ram","addr":49152,"len":256,"hex":"00ff..."}`（空白なし・小文字）です。
 * 領域の終わりを越える分は切り詰めます（`len`が実際に返したバイト数）。
+* 範囲にROMが1バイトでも入っていれば`403 rom_protected`です。
 
 ### PUT /memory
 
@@ -252,7 +255,7 @@ POSTの本文は`mode`か`multiplier`のどちらか（両方あれば`multiplie
 
 ### GET /memory/find
 
-`/memory/find?space=n88rom&text=microsoft&nocase=true`
+`/memory/find?space=ram&text=microsoft&nocase=true`
 
 | クエリ | 内容 |
 | --- | --- |
@@ -263,7 +266,9 @@ POSTの本文は`mode`か`multiplier`のどちらか（両方あれば`multiplie
 | `max` | 返す数の上限（既定256、65536まで） |
 | `cpu` | `main`（既定）か`sub` |
 
-答え：`{"cpu":"main","space":"n88rom","hex":"6d6963...","matches":[31216],"truncated":false}`（`max`を超えたら`truncated: true`）
+答え：`{"cpu":"main","space":"ram","hex":"6d6963...","matches":[49152],"truncated":false}`（`max`を超えたら`truncated: true`）
+
+ROMのspaceは`403 rom_protected`です。`space=cpu`では、ROMが見えている番地にかかる所は探しません。
 
 ### GET /registers
 
@@ -295,6 +300,8 @@ POSTの本文は`mode`か`multiplier`のどちらか（両方あれば`multiplie
 ```
 
 `label`は、その番地にラベルがあるときだけ付きます。
+
+ROMの所は`{ "addr": 0, "rom": true }`の1つにまとめ（続くROMの番地は飛ばします）、`bytes`・`text`を出しません。
 
 ## 画面
 
@@ -458,7 +465,7 @@ POSTの本文は`mode`か`multiplier`のどちらか（両方あれば`multiplie
 答えのブレークポイントには、足した欄に加えて`id`（例`b12`）と`hits`（条件が成り立った回数）が付きます。
 
 * IDは消したものを使い回しません。
-* M88gnでディスク・テープを入れ替えて、ディスクごとの設定の一覧に入れ替わると、新しいIDになります（イベント`breakpoints_replaced`）。
+* M88gnでディスク・テープを入れ替えて、ディスクごとの設定の一覧に入れ替わると、新しいIDになります（イベント`breakpoints_replaced`）。読み込んだブレークポイントは、すべて無効（`enabled: false`）で入ります。
 * M88gnの窓では同じ範囲のものを足すと1つにまとめますが、APIで足したものはまとめません。
 
 #### GET / PATCH / DELETE /breakpoints/{id}
@@ -593,6 +600,7 @@ GETは1つを返します。DELETEは`204`を返します。
 
 * `registers`は、その命令を実行する直前の値です。`depth`はCALL・RETから見た呼び出しの深さの目安です。
 * `text`は今のメモリを逆アセンブルしたものです（記録したときと中身が違えば違います）。
+* ROMの命令（今のバンクで決めます）は`"text": null, "rom": true`です。
 
 #### POST /trace
 
@@ -634,7 +642,7 @@ GETは1つを返します。DELETEは`204`を返します。
 
 `{"watches": [{"id": "w3", "cpu": "main", "space": "ram", "address": 53520, "size": 1, "label": "LIVES", "value": 3}, ...]}`
 
-`value`は今の値です（2バイトならリトルエンディアン）。
+`value`は今の値です（2バイトならリトルエンディアン）。ROMのバンクのウォッチは`null`です。
 
 #### POST /watches
 
@@ -667,6 +675,7 @@ GETは1つを返します。DELETEは`204`を返します。
 | 400 | `invalid_image` | イメージが読めない |
 | 400 | `invalid_label` | 使えない・重なるラベルの名前 |
 | 401 | `unauthorized` | トークンが無い・違う |
+| 403 | `rom_protected` | ROMの中身は読めない |
 | 404 | `not_found` | 無いパス・ドライブの番号・ID |
 | 404 | `file_not_found` | ホストのファイルが無い |
 | 404 | `not_mounted` | ディスク・テープが入っていない |

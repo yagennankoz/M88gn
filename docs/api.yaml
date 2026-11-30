@@ -271,6 +271,10 @@ paths:
         読んでもエミュレーションの状態は変わらない（`space=cpu`でALUのモードのGVRAMの窓を読んでも、ALUの比較データは変わらない）。
         `addr`から`len`バイト。領域の終わりを越える分は切り詰める（誤りにしない）。
 
+        ROMの中身は読めない。ROMのspace（`n88rom`・`nrom`・`n80rom`・`n80srrom`・`n88e0`〜`n88e3`・`n80sr1`・`subrom`）と、
+        `space=cpu`でCPUがROMを見ている番地（メインCPUは今のバンク、サブCPUは0000〜3FFF）を含む範囲は403 `rom_protected`。
+        ROMのspaceの名前は、ブレークポイント・ウォッチ・ラベルのバンクの指定には使える。
+
         | space | 番地 |
         | --- | --- |
         | `cpu` | 0000〜FFFF。CPUから今見えているもの（`cpu=sub`ならサブCPUのROMとRAM） |
@@ -370,7 +374,9 @@ paths:
     get:
       tags: [inspect]
       summary: 逆アセンブル
-      description: 表記はM88gnのコードの窓と同じ。読み方は/memoryの`space=cpu`と同じ（状態を変えない）。
+      description: |
+        表記はM88gnのコードの窓と同じ。読み方は/memoryの`space=cpu`と同じ（状態を変えない）。
+        ROMの所は`{"addr":0,"rom":true}`の1つにまとめ（続くROMの番地は飛ばす）、`bytes`・`text`を出さない。
       parameters:
         - $ref: "#/components/parameters/Cpu"
         - name: addr
@@ -495,7 +501,7 @@ paths:
       - name: id
         in: path
         required: true
-        description: 不透明なID（例`b12`）。消したIDは使い回さない。ディスク・テープの入れ替えで一覧が入れ替わると、新しいIDになる（イベント`breakpoints_replaced`）
+        description: 不透明なID（例`b12`）。消したIDは使い回さない。ディスク・テープの入れ替えで一覧が入れ替わると、新しいIDになる（イベント`breakpoints_replaced`）。読み込んだブレークポイントはすべて無効（`enabled: false`）で入る
         schema: { type: string }
     get:
       tags: [debug]
@@ -755,6 +761,7 @@ paths:
       description: |
         記録は、`POST /trace {"enabled":true}`（M88gnのDebug→Trace Executionと同じ）でオンにした間だけ。オンの間は少し遅くなる。
         `text`は今のメモリを逆アセンブルしたもの（記録したときと中身が違えば違う）。
+        ROMの命令（今のバンクで決める）は`text`がnullで`rom: true`。
       parameters:
         - name: count
           in: query
@@ -831,6 +838,7 @@ paths:
         `hex`（16進のバイト列）か`text`（文字列。Shift_JISにして探す。`nocase=true`で英字の大文字・小文字を区別しない）を、
         `from`〜`to`（省略はそのspaceの全部）で探し、見つけた番地を返す。パターンは1〜64バイト。ワイルドカードは無い。
         読み方は/memoryと同じ（状態を変えない）。`max`（既定256、65536まで）を超えたら`truncated: true`。
+        ROMのspaceは403 `rom_protected`。`space=cpu`では、ROMが見えている番地にかかる所は探さない。
       parameters:
         - $ref: "#/components/parameters/Cpu"
         - name: space
@@ -1210,6 +1218,7 @@ components:
         誤り。おもなcode：
         - 400 `bad_request`（JSONの誤り・必須の欠け・型の違い）、`unknown_key`、`unknown_space`、`out_of_range`、`invalid_image`
         - 401 `unauthorized`（トークンが無い・違う）
+        - 403 `rom_protected`（ROMの中身は読めない）
         - 404 `not_found`（無いエンドポイント・ドライブの番号）、`file_not_found`、`not_mounted`
         - 405 `method_not_allowed`
         - 400 `unsupported_space`（ブレークポイント・ラベルで使えないspace）、`read_only_space`（書けないspace）、`invalid_label`
@@ -1381,9 +1390,10 @@ components:
             type: object
             properties:
               addr: { type: integer }
-              bytes: { type: string, description: "命令のバイトの16進" }
-              text: { type: string, example: "LD   SP,0E1A0H" }
+              bytes: { type: string, description: "命令のバイトの16進（ROMの所では無い）" }
+              text: { type: string, example: "LD   SP,0E1A0H", description: "ROMの所では無い" }
               label: { type: string, description: "その番地にラベルがあるときだけ" }
+              rom: { type: boolean, description: "ROMの所（続くROMの番地をまとめた1つ）のときだけtrue" }
 
     TextCell:
       type: object
@@ -1498,7 +1508,7 @@ components:
           enum: [exec, read, write, in, out, pattern, step, frame, manual]
         addr: { type: integer, description: "読み書き・実行した番地（I/Oはポート、パターンは揃った所の先頭）" }
         space: { type: string, description: "読み書き・実行したメモリ（ramやgvram1など。ALUを通したものはalu）。メインCPUのメモリのときだけ" }
-        value: { type: integer, description: "読み書きした値（実行・INでは無い）" }
+        value: { type: integer, description: "読み書きした値（実行・INと、ROMから読んだときは無い）" }
         pc: { type: integer, description: "その命令の番地" }
         cycle: { type: integer, format: int64, description: "止まったときのクロック数（リセットから）" }
         cycles_since_last_break: { type: integer, format: int64, nullable: true, description: "前に止まってからのクロック数" }
@@ -1553,7 +1563,8 @@ components:
               pc: { type: integer }
               sp: { type: integer }
               depth: { type: integer, description: "CALL・RETから見た呼び出しの深さの目安" }
-              text: { type: string }
+              text: { type: string, nullable: true, description: "ROMの命令ではnull" }
+              rom: { type: boolean, description: "ROMの命令のときだけtrue" }
               registers:
                 type: object
                 description: その命令を実行する直前
@@ -1646,4 +1657,4 @@ components:
         address: { type: integer }
         size: { type: integer, enum: [1, 2] }
         label: { type: string }
-        value: { type: integer, nullable: true, description: "今の値（2バイトならリトルエンディアン）" }
+        value: { type: integer, nullable: true, description: "今の値（2バイトならリトルエンディアン）。ROMのバンクならnull" }

@@ -337,7 +337,9 @@ private:
 	void ApiSpeed(ApiCall* call);
 	void ApiRegisters(ApiCall* call);
 	void ApiMemory(ApiCall* call);
-	bool ApiReadSpace(int cpu, const char* sname, unsigned __int64 addr, unsigned __int64 len, std::vector<uint8>* out, const char** why, uint* plo = 0, uint* phi = 0);
+	bool ApiReadSpace(int cpu, const char* sname, unsigned __int64 addr, unsigned __int64 len, std::vector<uint8>* out, const char** why, uint* plo = 0, uint* phi = 0, std::vector<uint8>* rommask = 0);
+	bool ApiIsRom(int cpu, uint addr);
+	static const char* const apiromwhy;
 	// ’iŠK 3 (uiapi5.cpp)
 	void ApiEventStream(ApiCall* call);
 	void ApiMemoryFind(ApiCall* call);

@@ -211,8 +211,13 @@ void WinUI::ApiMemoryFind(ApiCall* call)
 	if (maxn < 1 || maxn > 65536)
 		return res.Error(400, "out_of_range", "max must be 1 to 65536");
 	std::vector<uint8> data;
-	if (!ApiReadSpace(cpu, sname, from, to - from + 1, &data, &why))
+	std::vector<uint8> rommask;
+	if (!ApiReadSpace(cpu, sname, from, to - from + 1, &data, &why, 0, 0, &rommask))
+	{
+		if (why == apiromwhy)
+			return res.Error(403, "rom_protected", why);
 		return res.Error(400, "out_of_range", why);
+	}
 
 	JsonWriter w;
 	w.BeginObject().Key("cpu").Str(cpu ? "sub" : "main").Key("space").Str(sname).Key("hex").Str(Hex5(&pat[0], pat.size()))
@@ -224,6 +229,8 @@ void WinUI::ApiMemoryFind(ApiCall* call)
 		size_t k;
 		for (k = 0; k < pat.size(); k++)
 		{
+			if (!rommask.empty() && rommask[i + k])		// ROM ‚ÌŠ‚Å‚Í’T‚³‚È‚¢
+				break;
 			uint8 a = data[i + k], b = pat[k];
 			if (nocase && a < 0x80 && b < 0x80)
 				a = uint8(toupper(a)), b = uint8(toupper(b));

@@ -229,7 +229,41 @@ void WinUI::ApiTextBuffer(std::vector<uint8>* buf, uint* w, uint* h, uint* attrs
 
 // space を読む (/memory・/memory/find・/watches で共通)。lo・hi はその space の番地の範囲。
 // 範囲の外なら false (why に理由)。len は範囲の終わりで切り詰める
-bool WinUI::ApiReadSpace(int cpu, const char* sname, unsigned __int64 addr, unsigned __int64 len, std::vector<uint8>* out, const char** why, uint* plo, uint* phi)
+// ROM の中身は API では返さない (M88gn)。ROM の space は読めず (why = apiromwhy)、cpu の space で ROM が見えている所は、
+// rommask があれば 1 にして値を 0 に、無ければ読めない (why = apiromwhy)
+const char* const WinUI::apiromwhy = "ROM contents are not available through the API";
+
+// CPU がその番地で今 ROM を見ているか (core.Lock の中で呼ぶ)。サブ CPU は 0000-3FFF (ROM 0000-1FFF とその後ろ)
+bool WinUI::ApiIsRom(int cpu, uint addr)
+{
+	addr &= 0xffff;
+	if (cpu)
+		return addr < 0x4000;
+	switch (core.GetMem1()->GetRdBank(addr))
+	{
+	case Memory::mRAM: case Memory::mTV: case Memory::mG0: case Memory::mG1: case Memory::mG2:
+	case Memory::mALU: case Memory::mERAM:
+		return false;
+	default:
+		return true;
+	}
+}
+
+static bool IsRomSpace(int type)
+{
+	switch (type)
+	{
+	case MemoryViewer::n88rom: case MemoryViewer::nrom:
+	case MemoryViewer::n88e0: case MemoryViewer::n88e1: case MemoryViewer::n88e2: case MemoryViewer::n88e3:
+	case MemoryViewer::n80rom: case MemoryViewer::n80srrom: case MemoryViewer::n80sr1:
+	case sp_subrom:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool WinUI::ApiReadSpace(int cpu, const char* sname, unsigned __int64 addr, unsigned __int64 len, std::vector<uint8>* out, const char** why, uint* plo, uint* phi, std::vector<uint8>* rommask)
 {
 	const ApiSpace* sp = 0;
 	for (int i = 0; i < napispaces; i++)
@@ -271,6 +305,8 @@ bool WinUI::ApiReadSpace(int cpu, const char* sname, unsigned __int64 addr, unsi
 		*phi = hi;
 	if (ok && (addr < lo || addr > hi))
 		ok = false;
+	if (ok && IsRomSpace(sp->type))
+		ok = false, *why = apiromwhy;
 	if (ok)
 	{
 		unsigned __int64 room = unsigned __int64(hi) - addr + 1;
@@ -278,10 +314,22 @@ bool WinUI::ApiReadSpace(int cpu, const char* sname, unsigned __int64 addr, unsi
 		data.resize(n);
 		if (sp->type == sp_cpu)
 		{
-			for (uint i = 0; i < n; i++)
+			if (rommask)
+				rommask->assign(n, 0);
+			for (uint i = 0; i < n && ok; i++)
+			{
+				if (ApiIsRom(cpu, uint(addr) + i))
+				{
+					if (!rommask)
+						ok = false, *why = apiromwhy;
+					else
+						(*rommask)[i] = 1, data[i] = 0;
+					continue;
+				}
 				data[i] = uint8(core.GetDebugger()->PeekCpu(cpu ? Debugger::cpu_sub : Debugger::cpu_main, uint(addr) + i));
+			}
 		}
-		else if (sp->type == sp_subram || sp->type == sp_subrom)
+		else if (sp->type == sp_subram)
 		{
 			for (uint i = 0; i < n; i++)
 				data[i] = uint8(core.GetDebugger()->PeekCpu(Debugger::cpu_sub, uint(addr) + i));
@@ -344,7 +392,11 @@ void WinUI::ApiMemory(ApiCall* call)
 	std::vector<uint8> data;
 	const char* why;
 	if (!ApiReadSpace(cpu, sp->name, addr, len, &data, &why))
+	{
+		if (why == apiromwhy)
+			return res.Error(403, "rom_protected", why);
 		return res.Error(400, "out_of_range", why);
+	}
 
 	if (hex)
 	{
@@ -408,11 +460,29 @@ void WinUI::ApiDisasm(ApiCall* call)
 	uint a = uint(addr);
 	for (unsigned __int64 i = 0; i < count && a < 0x10000; i++)
 	{
+		// ROM の所は中身を出さない (M88gn)。続く ROM をまとめて 1 つにする
+		if (ApiIsRom(cpu, a))
+		{
+			w.BeginObject().Key("addr").Int(a).Key("rom").Bool(true).EndObject();
+			while (a < 0x10000 && ApiIsRom(cpu, a))
+				a++;
+			continue;
+		}
 		char text[128];
 		uint next = diag.Disassemble(a, text);
 		if (next <= a)
 			next = a + 1;
 		uint n = Min(next - a, 4u);
+		bool romtail = false;
+		for (uint k = 1; k < n; k++)
+			if (ApiIsRom(cpu, a + k))
+				romtail = true;
+		if (romtail)
+		{
+			w.BeginObject().Key("addr").Int(a).Key("rom").Bool(true).EndObject();
+			a = next;
+			continue;
+		}
 		uint8 b[4];
 		for (uint k = 0; k < n; k++)
 			b[k] = uint8(acc.Read8(a + k));
